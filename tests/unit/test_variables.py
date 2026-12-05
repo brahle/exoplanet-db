@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import exoplanet_db.ingest.variables as ingest
+from exoplanet_db.ingest import vizier
 from exoplanet_db.models import Base, PublishedSnapshot, Signal, Target, VariableStar
 from exoplanet_db.services import variables
 from exoplanet_db.services.planet_score import Evidence, score, score_signals
@@ -131,16 +133,16 @@ def test_score_same_star_listing_and_known_transit():
 async def test_load_catalogue_and_refresh(factory, monkeypatch):
     calls = []
 
-    async def fake_fetch(client, query):
-        for row in _fake_rows(query):
+    async def fake_fetch(client, table, columns, constraints):
+        for row in _fake_rows(table, constraints):
             yield row
 
-    def _fake_rows(query):
-        calls.append(query)
-        if "tess-ebs" in query:
+    def _fake_rows(table, constraints):
+        calls.append((table, constraints))
+        if "tess-ebs" in table:
             return [
                 {
-                    "TIC": "5",
+                    "TIC": "0000000005",  # ASU zero-pads TIC in this table
                     "RAJ2000": "1.0",
                     "DEJ2000": "2.0",
                     "Tmag": "9.1",
@@ -148,8 +150,8 @@ async def test_load_catalogue_and_refresh(factory, monkeypatch):
                     "Per": "0.75",
                 }
             ]
-        if "veb" in query:
-            if "DE_ICRS >= 0.0 AND" in query:
+        if "veb" in table:
+            if constraints == {"DE_ICRS": ">=0.0&<5.0"}:
                 return [
                     {
                         "Source": "77",
@@ -167,7 +169,7 @@ async def test_load_catalogue_and_refresh(factory, monkeypatch):
                     },
                 ]
             return []
-        if "vsx" in query and "DEJ2000 >= 85.0" in query:
+        if "vsx" in table and constraints == {"Period": ">0", "DEJ2000": ">=85.0"}:
             return [
                 {
                     "OID": "9",
@@ -191,7 +193,8 @@ async def test_load_catalogue_and_refresh(factory, monkeypatch):
         assert rows["tess_eb"].epoch_bjd == 2458411.5 and rows["tess_eb"].name == "TIC 5"
         assert rows["gaia_dr3_eb"].period_d == 2.0  # 1 / frequency
         assert rows["vsx"].name == "V1 Foo" and rows["vsx"].var_type == "EA"
-        assert len([q for q in calls if "B/vsx" in q]) == 36  # 5-degree bands
+        assert rows["tess_eb"].source_id == "5"
+        assert len([t for t, _ in calls if t == "B/vsx/vsx"]) == 36  # 5-degree bands
 
         # fresh catalogues are skipped; forced reloads replace rows rather than adding
         calls.clear()
@@ -216,7 +219,7 @@ async def test_load_catalogue_and_refresh(factory, monkeypatch):
 
 
 async def test_empty_catalogue_response_keeps_old_rows(factory, monkeypatch):
-    async def empty(client, query):
+    async def empty(client, table, columns, constraints):
         return
         yield
 
@@ -227,3 +230,40 @@ async def test_empty_catalogue_response_keeps_old_rows(factory, monkeypatch):
         with pytest.raises(ValueError, match="no rows"):
             await ingest.load_catalogue(s, "tess_eb")
         assert (await s.execute(select(func.count(VariableStar.id)))).scalar() == 1
+
+
+async def test_band_retries_after_pause_and_keeps_no_partial_rows(factory, monkeypatch):
+    """A read that breaks off is rolled back, paused, and read again from the start."""
+    attempts, pauses = [], []
+
+    async def flaky(client, table, columns, constraints):
+        attempts.append(1)
+        yield {"TIC": "7", "RAJ2000": "1", "DEJ2000": "2", "Per": "1.5", "BJD0": ""}
+        if len(attempts) == 1:
+            raise httpx.ReadError("connection reset")
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+
+    monkeypatch.setattr(ingest, "_fetch", flaky)
+    async with factory() as s:
+        table, cols, _, parse, _, _ = ingest.SPECS["tess_eb"]
+        n = await ingest._load_band(s, None, table, cols, {}, parse, sleep=sleep)
+        await s.commit()
+        assert n == 1 and pauses == [ingest.RETRY_PAUSE_S]
+        assert (await s.execute(select(func.count(VariableStar.id)))).scalar() == 1
+
+
+async def test_band_gives_up_after_all_attempts(factory, monkeypatch):
+    async def down(client, table, columns, constraints):
+        raise vizier.VizierUnavailable("no VizieR mirror served it")
+        yield
+
+    async def sleep(seconds):
+        pass
+
+    monkeypatch.setattr(ingest, "_fetch", down)
+    async with factory() as s:
+        table, cols, _, parse, _, _ = ingest.SPECS["tess_eb"]
+        with pytest.raises(vizier.VizierUnavailable):
+            await ingest._load_band(s, None, table, cols, {}, parse, sleep=sleep)
