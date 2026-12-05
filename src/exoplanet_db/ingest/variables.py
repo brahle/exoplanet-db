@@ -2,14 +2,16 @@
 
 TESS EBs (4.6k), Gaia DR3 eclipsing binaries (2.2M) and every VSX entry with a period
 (~4.8M). Only the columns contamination checks need are fetched, in declination bands so
-no single TAP response is large. The catalogues change rarely (VSX monthly, the others are
-fixed releases), so a catalogue loaded within REFRESH_DAYS is skipped unless forced.
+no single response is large, from whichever VizieR mirror answers (see ingest.vizier).
+The catalogues change rarely (VSX monthly, the others are fixed releases), so a catalogue
+loaded within REFRESH_DAYS is skipped unless forced.
 """
 
 from __future__ import annotations
 
-import csv
+import asyncio
 import logging
+from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -17,11 +19,11 @@ import httpx
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from exoplanet_db.ingest import vizier
 from exoplanet_db.models import PublishedSnapshot, VariableStar
 
 logger = logging.getLogger(__name__)
 
-TAP_URL = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync"
 REFRESH_DAYS = 30
 BAND_DEG = 5.0
 COLUMNS = (
@@ -55,10 +57,11 @@ def _tess_eb(r: dict[str, str]) -> tuple | None:
     period, bjd0 = _f(r.get("Per")), _f(r.get("BJD0"))
     if not period or period <= 0:
         return None
+    tic = r["TIC"].strip().lstrip("0") or "0"  # ASU zero-pads this column ("0185259483")
     return (
         "tess_eb",
-        r["TIC"].strip(),
-        f"TIC {r['TIC'].strip()}",
+        tic,
+        f"TIC {tic}",
         _f(r["RAJ2000"]),
         _f(r["DEJ2000"]),
         period,
@@ -106,28 +109,32 @@ def _vsx(r: dict[str, str]) -> tuple | None:
     )
 
 
-# catalogue -> (VizieR table, columns, declination column, row parser, banded)
-SPECS: dict[str, tuple[str, str, str, Any, bool]] = {
+# catalogue -> (VizieR table, columns, declination column, row parser, banded, filters)
+# The filters drop rows the parser would discard anyway (VSX: half its rows have no period).
+SPECS: dict[str, tuple[str, tuple[str, ...], str, Any, bool, dict[str, str]]] = {
     "tess_eb": (
         "J/ApJS/258/16/tess-ebs",
-        "TIC, RAJ2000, DEJ2000, Tmag, BJD0, Per",
+        ("TIC", "RAJ2000", "DEJ2000", "Tmag", "BJD0", "Per"),
         "DEJ2000",
         _tess_eb,
         False,
+        {},
     ),
     "gaia_dr3_eb": (
         "I/358/veb",
-        "Source, RA_ICRS, DE_ICRS, Freq, magModRef",
+        ("Source", "RA_ICRS", "DE_ICRS", "Freq", "magModRef"),
         "DE_ICRS",
         _gaia_eb,
         True,
+        {},
     ),
     "vsx": (
         "B/vsx/vsx",
-        'OID, Name, RAJ2000, DEJ2000, Type, Period, "max", n_max, Epoch',
+        ("OID", "Name", "RAJ2000", "DEJ2000", "Type", "Period", "max", "n_max", "Epoch"),
         "DEJ2000",
         _vsx,
         True,
+        {"Period": ">0"},
     ),
 }
 
@@ -139,32 +146,23 @@ def _bands(banded: bool) -> list[tuple[float, float] | None]:
     return list(zip(edges[:-1], edges[1:], strict=True))
 
 
+def _band_filter(dec_col: str, band: tuple[float, float] | None) -> dict[str, str]:
+    """ASU constraint for one half-open declination band; the last band keeps +90."""
+    if band is None:
+        return {}
+    if band[1] >= 90.0:
+        return {dec_col: f">={band[0]}"}
+    return {dec_col: f">={band[0]}&<{band[1]}"}
+
+
 CHUNK_ROWS = 50_000
+BAND_ATTEMPTS = 3
+RETRY_PAUSE_S = 30.0
 
 
-async def _fetch(client: httpx.AsyncClient, query: str):
-    """Stream one TAP CSV response as dict rows (a dense band can hold a million rows)."""
-    async with client.stream(
-        "POST",
-        TAP_URL,
-        data={
-            "REQUEST": "doQuery",
-            "LANG": "ADQL",
-            "FORMAT": "csv",
-            "MAXREC": "3000000",
-            "QUERY": query,
-        },
-    ) as resp:
-        resp.raise_for_status()
-        header: list[str] | None = None
-        async for line in resp.aiter_lines():
-            if not line:
-                continue
-            values = next(csv.reader([line]))
-            if header is None:
-                header = values
-                continue
-            yield dict(zip(header, values, strict=False))
+def _fetch(client: httpx.AsyncClient, table: str, columns, constraints: dict[str, str]):
+    """Stream one VizieR read as dict rows (a dense band can hold a million rows)."""
+    return vizier.stream_rows(client, table, columns, constraints)
 
 
 async def _insert(session: AsyncSession, rows: list[tuple]) -> None:
@@ -180,28 +178,42 @@ async def _insert(session: AsyncSession, rows: list[tuple]) -> None:
         await session.execute(insert(VariableStar), [dict(zip(COLUMNS, r)) for r in rows])
 
 
-async def _load_band(session: AsyncSession, client: httpx.AsyncClient, query: str, parse) -> int:
-    """Insert one band in chunks; a failed attempt rolls back to a savepoint and retries."""
-    for attempt in range(3):
+async def _load_band(
+    session: AsyncSession,
+    client: httpx.AsyncClient,
+    table: str,
+    columns,
+    constraints: dict[str, str],
+    parse,
+    sleep=None,
+) -> int:
+    """Insert one band in chunks; a failed attempt rolls back to a savepoint and retries.
+
+    Each attempt already tries every mirror, so the pause between attempts is for an
+    outage that clears in minutes, or a mirror that broke off mid-response."""
+    sleep = sleep or asyncio.sleep
+    for attempt in range(BAND_ATTEMPTS):
         savepoint = await session.begin_nested()
         count, chunk = 0, []
         try:
-            async for raw in _fetch(client, query):
-                row = parse(raw)
-                if row is None or row[3] is None or row[4] is None:
-                    continue
-                chunk.append(row)
-                if len(chunk) >= CHUNK_ROWS:
-                    await _insert(session, chunk)
-                    count, chunk = count + len(chunk), []
+            async with aclosing(_fetch(client, table, columns, constraints)) as rows:
+                async for raw in rows:
+                    row = parse(raw)
+                    if row is None or row[3] is None or row[4] is None:
+                        continue
+                    chunk.append(row)
+                    if len(chunk) >= CHUNK_ROWS:
+                        await _insert(session, chunk)
+                        count, chunk = count + len(chunk), []
             await _insert(session, chunk)
             await savepoint.commit()
             return count + len(chunk)
-        except httpx.HTTPError:
+        except (httpx.HTTPError, vizier.VizierError):
             await savepoint.rollback()
-            if attempt == 2:
+            if attempt == BAND_ATTEMPTS - 1:
                 raise
-            logger.warning("VizieR query failed, retrying: %s", query[:120])
+            logger.warning("VizieR read of %s %s failed, retrying", table, constraints)
+            await sleep(RETRY_PAUSE_S * (attempt + 1))
     return 0
 
 
@@ -209,19 +221,15 @@ async def load_catalogue(
     session: AsyncSession, catalogue: str, client: httpx.AsyncClient | None = None
 ) -> int:
     """Replace one catalogue's rows in a single transaction (readers see old or new, never half)."""
-    table, cols, dec_col, parse, banded = SPECS[catalogue]
+    table, cols, dec_col, parse, banded, filters = SPECS[catalogue]
     own = client is None
-    client = client or httpx.AsyncClient(timeout=600.0)
+    client = client or httpx.AsyncClient(timeout=vizier.TIMEOUT)
     total = 0
     try:
         await session.execute(delete(VariableStar).where(VariableStar.catalogue == catalogue))
         for band in _bands(banded):
-            where = f" WHERE {dec_col} >= {band[0]} AND {dec_col} < {band[1]}" if band else ""
-            if band and band[1] >= 90.0:
-                where = f" WHERE {dec_col} >= {band[0]}"
-            total += await _load_band(
-                session, client, f'SELECT {cols} FROM "{table}"{where}', parse
-            )
+            constraints = {**filters, **_band_filter(dec_col, band)}
+            total += await _load_band(session, client, table, cols, constraints, parse)
         if total == 0:
             raise ValueError(f"{catalogue}: VizieR returned no rows")
         now = datetime.now(UTC)
@@ -249,7 +257,7 @@ async def refresh_catalogues(session: AsyncSession, force: bool = False) -> dict
     """Load each catalogue that is missing or older than REFRESH_DAYS (all of them if force)."""
     out: dict[str, Any] = {}
     cutoff = datetime.now(UTC) - timedelta(days=REFRESH_DAYS)
-    async with httpx.AsyncClient(timeout=600.0) as client:
+    async with httpx.AsyncClient(timeout=vizier.TIMEOUT) as client:
         for catalogue in SPECS:
             last = (
                 await session.execute(

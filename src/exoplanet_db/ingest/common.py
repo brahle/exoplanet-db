@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import csv
-import io
+import asyncio
+import json
 import logging
 from typing import Any
 
@@ -16,8 +16,13 @@ from exoplanet_db.models import EphemerisFit, Report, ReproducibilityRun, Target
 
 logger = logging.getLogger(__name__)
 
-VIZIER_TAP_URL = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync"
+# MAST is the TIC's home archive (TIC 8.2, the same release VizieR IV/39/tic82 mirrors).
+# TIC enrichment read TAPVizieR until CDS took it offline in November 2026; VizieR's mirrors
+# have no TAP and ASU cannot select a list of ids, so the lookups go to MAST instead.
+MAST_INVOKE_URL = "https://mast.stsci.edu/api/v0/invoke"
 TIC_BATCH = 400
+TIC_ATTEMPTS = 3
+TIC_RETRY_PAUSE_S = 30.0
 
 
 def _column_values(obj: Any, skip: tuple[str, ...] = ("id", "created_at")) -> dict[str, Any]:
@@ -115,34 +120,65 @@ def _float(value: Any) -> float | None:
     return v if v == v else None  # drop NaN
 
 
-async def fetch_tic_rows(tic_ids: list[str], timeout: float = 120.0) -> dict[str, dict[str, Any]]:
-    """TIC 8.2 coordinates and stellar parameters from VizieR (IV/39/tic82), keyed by TIC id."""
+async def _mast_tic_batch(client: httpx.AsyncClient, batch: list[str], sleep) -> list[dict]:
+    """One MAST TIC lookup by id, retrying what waiting can fix (timeouts, connect errors,
+    5xx, a non-COMPLETE status). A 4xx is raised at once."""
+    request = {
+        "service": "Mast.Catalogs.Filtered.Tic",
+        "format": "json",
+        "params": {"columns": "*", "filters": [{"paramName": "ID", "values": batch}]},
+        "pagesize": len(batch),
+        "page": 1,
+    }
+    for attempt in range(TIC_ATTEMPTS):
+        last = attempt == TIC_ATTEMPTS - 1
+        try:
+            resp = await client.post(MAST_INVOKE_URL, data={"request": json.dumps(request)})
+            resp.raise_for_status()
+            body = resp.json()
+            if body.get("status") != "COMPLETE":
+                raise ValueError(f"MAST TIC status {body.get('status')}: {body.get('msg')}")
+            paging = body.get("paging") or {}
+            if paging.get("rowsFiltered", 0) > len(body.get("data", [])):
+                raise ValueError(f"MAST TIC returned a partial page: {paging}")
+            return body.get("data", [])
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code < 500 or last:
+                raise
+        except (httpx.TransportError, ValueError):
+            if last:
+                raise
+        logger.warning("MAST TIC lookup failed (attempt %d), retrying", attempt + 1)
+        await sleep(TIC_RETRY_PAUSE_S * (attempt + 1))
+    return []
+
+
+async def fetch_tic_rows(
+    tic_ids: list[str],
+    timeout: float = 120.0,
+    sleep=None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, dict[str, Any]]:
+    """TIC 8.2 coordinates and stellar parameters from MAST, keyed by TIC id."""
+    sleep = sleep or asyncio.sleep
     ids = sorted({t for t in tic_ids if t and t.isdigit()}, key=int)
     out: dict[str, dict[str, Any]] = {}
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout, connect=15.0), transport=transport
+    ) as client:
         for i in range(0, len(ids), TIC_BATCH):
-            batch = ids[i : i + TIC_BATCH]
-            query = (
-                "SELECT TIC, RAJ2000, DEJ2000, Tmag, Vmag, Teff, Rad, Mass, GAIA, pmRA, pmDE "
-                f'FROM "IV/39/tic82" WHERE TIC IN ({", ".join(batch)})'
-            )
-            resp = await client.post(
-                VIZIER_TAP_URL,
-                data={"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": query},
-            )
-            resp.raise_for_status()
-            for row in csv.DictReader(io.StringIO(resp.text)):
-                out[str(row["TIC"]).strip()] = {
-                    "ra_deg": _float(row.get("RAJ2000")),
-                    "dec_deg": _float(row.get("DEJ2000")),
+            for row in await _mast_tic_batch(client, ids[i : i + TIC_BATCH], sleep):
+                out[str(row["ID"]).strip()] = {
+                    "ra_deg": _float(row.get("ra")),
+                    "dec_deg": _float(row.get("dec")),
                     "tess_mag": _float(row.get("Tmag")),
                     "v_mag": _float(row.get("Vmag")),
                     "teff_k": _float(row.get("Teff")),
-                    "radius_rsun": _float(row.get("Rad")),
-                    "mass_msun": _float(row.get("Mass")),
-                    "gaia_dr2_id": (row.get("GAIA") or "").strip() or None,
+                    "radius_rsun": _float(row.get("rad")),
+                    "mass_msun": _float(row.get("mass")),
+                    "gaia_dr2_id": str(row.get("GAIA") or "").strip() or None,
                     "pm_ra_mas_yr": _float(row.get("pmRA")),
-                    "pm_dec_mas_yr": _float(row.get("pmDE")),
+                    "pm_dec_mas_yr": _float(row.get("pmDEC")),
                 }
     return out
 
@@ -187,7 +223,7 @@ async def enrich_tic_targets(session: AsyncSession) -> int:
                 setattr(t, key, row[key])
         updated += 1
     await session.commit()
-    logger.info("Enriched %d TIC targets from VizieR TIC 8.2", updated)
+    logger.info("Enriched %d TIC targets from MAST TIC 8.2", updated)
     return updated
 
 
