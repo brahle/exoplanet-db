@@ -10,14 +10,69 @@ spec:
   groups:
     - name: exoplanet-db.rules
       rules:
+        # Ingest health comes from kube-state-metrics, not from the app. Until 2026-12 this
+        # alert watched `exoplanet_last_ingest_timestamp_seconds`, which nothing exported, so
+        # a month of failed nightly ingests (11-07 to 12-04) never fired it.
+        #
+        # The ingest exits 1 if any source step fails, so a successful Job means every source
+        # refreshed (or skipped by design, as the 30-day `variables` catalogues do).
+        #
+        # Three ways to be stale, one alert per CronJob:
+        #   1. the last successful run is more than 36h old (nightly schedule plus slack);
+        #   2. the CronJob is more than 36h old and has never succeeded;
+        #   3. no ingest CronJob series at all (renamed, deleted, or kube-state-metrics gone),
+        #      so this alert cannot silently watch nothing again.
         - alert: ExoplanetSourceStale
-          expr: (time() - exoplanet_last_ingest_timestamp_seconds) > 172800
+          expr: |
+            (
+              time() - max by (namespace, cronjob) (
+                kube_cronjob_status_last_successful_time{namespace="exoplanet-db", cronjob=~"exoplanet-db-ingest-.+"}
+              )
+            ) > 36 * 3600
+            or
+            (
+              max by (namespace, cronjob) (
+                time() - kube_cronjob_created{namespace="exoplanet-db", cronjob=~"exoplanet-db-ingest-.+"}
+              ) > 36 * 3600
+              unless on (namespace, cronjob)
+                kube_cronjob_status_last_successful_time{namespace="exoplanet-db"}
+            )
+            or
+            absent(kube_cronjob_info{namespace="exoplanet-db", cronjob=~"exoplanet-db-ingest-.+"})
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: "Exoplanet DB ingestion source is stale"
-            description: "No successful exoplanet ingestion has completed in the last 48 hours for instance {{ $labels.instance }}."
+            summary: "Exoplanet DB ingest has not succeeded in over 36 hours"
+            description: "{{ if $labels.cronjob }}CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} has had no successful run for more than 36 hours. Check the latest Job's logs.{{ else }}kube-state-metrics reports no exoplanet-db ingest CronJob, so ingest health cannot be seen.{{ end }}"
+        # A failed ingest Job that is newer than the CronJob's last success. Comparing against
+        # lastSuccessfulTime lets the alert resolve as soon as a later run (scheduled or
+        # `kubectl create job --from=cronjob/...`) succeeds, instead of firing until the
+        # failed Job ages out of failedJobsHistoryLimit like the generic KubeJobFailed does.
+        # A CronJob that has never succeeded has no lastSuccessfulTime to compare with; that
+        # case is left to ExoplanetSourceStale's never-succeeded branch.
+        - alert: ExoplanetIngestJobFailed
+          expr: |
+            (
+              kube_job_created{namespace="exoplanet-db"}
+              * on (namespace, job_name) group_left (owner_name)
+                kube_job_owner{namespace="exoplanet-db", owner_kind="CronJob", owner_name=~"exoplanet-db-ingest-.+"}
+              and on (namespace, job_name)
+                (kube_job_failed{namespace="exoplanet-db", condition="true"} == 1)
+            )
+            > on (namespace, owner_name) group_left ()
+            max by (namespace, owner_name) (
+              label_replace(
+                kube_cronjob_status_last_successful_time{namespace="exoplanet-db"},
+                "owner_name", "$1", "cronjob", "(.+)"
+              )
+            )
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Exoplanet DB ingest Job failed"
+            description: "Job {{ $labels.namespace }}/{{ $labels.job_name }} from CronJob {{ $labels.owner_name }} failed and no run has succeeded since. Check its logs."
         - alert: ExoplanetApiHighErrorRate
           expr: rate(http_requests_total{status=~"5.."}[5m]) / rate(http_requests_total[5m]) > 0.05
           for: 5m
