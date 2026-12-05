@@ -1,0 +1,208 @@
+# `promtool test rules` for deploy/k8s/base/prometheus-rules.yaml (Nexus b835f743).
+# Run with tests/prometheus-rules/run-tests.sh.
+#
+# Times are seconds from the start of the test. Most cases evaluate at 40h (144000 s), so
+# "N hours ago" is a positive timestamp.
+#
+# The 2026-11-07..12-04 incident case fails against the old rule, which watched
+# `exoplanet_last_ingest_timestamp_seconds` (a metric nothing exported).
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # THE INCIDENT. Nightly runs fail, so lastSuccessfulTime stays frozen 40h back. The old
+  # rule was silent here because its metric did not exist.
+  - interval: 1m
+    name: nightly failures leave the last success 40h old -> stale
+    input_series:
+      - series: 'kube_cronjob_info{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '1+0x2500'
+      - series: 'kube_cronjob_created{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '0+0x2500'
+      - series: 'kube_cronjob_status_last_successful_time{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '0+0x2500'
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: ExoplanetSourceStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: exoplanet-db
+              cronjob: exoplanet-db-ingest-nasa
+            exp_annotations:
+              summary: "Exoplanet DB ingest has not succeeded in over 36 hours"
+              description: "CronJob exoplanet-db/exoplanet-db-ingest-nasa has had no successful run for more than 36 hours. Check the latest Job's logs."
+
+  - interval: 1m
+    name: a success 30h ago is inside the 36h window -> silent
+    input_series:
+      - series: 'kube_cronjob_info{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '1+0x2500'
+      - series: 'kube_cronjob_created{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '0+0x2500'
+      - series: 'kube_cronjob_status_last_successful_time{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '36000+0x2500'
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: ExoplanetSourceStale
+        exp_alerts: []
+
+  - interval: 1m
+    name: a CronJob 40h old that has never succeeded -> stale
+    input_series:
+      - series: 'kube_cronjob_info{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '1+0x2500'
+      - series: 'kube_cronjob_created{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '0+0x2500'
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: ExoplanetSourceStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: exoplanet-db
+              cronjob: exoplanet-db-ingest-nasa
+            exp_annotations:
+              summary: "Exoplanet DB ingest has not succeeded in over 36 hours"
+              description: "CronJob exoplanet-db/exoplanet-db-ingest-nasa has had no successful run for more than 36 hours. Check the latest Job's logs."
+
+  - interval: 1m
+    name: a CronJob 1h old that has not run yet -> silent
+    input_series:
+      - series: 'kube_cronjob_info{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '1+0x2500'
+      - series: 'kube_cronjob_created{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '140400+0x2500'
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: ExoplanetSourceStale
+        exp_alerts: []
+
+  # The guard against this alert watching nothing again: no ingest CronJob series at all.
+  - interval: 1m
+    name: no ingest CronJob series at all -> stale
+    input_series:
+      - series: 'kube_cronjob_info{namespace="other", cronjob="something-else"}'
+        values: '1+0x2500'
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: ExoplanetSourceStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: exoplanet-db
+            exp_annotations:
+              summary: "Exoplanet DB ingest has not succeeded in over 36 hours"
+              description: "kube-state-metrics reports no exoplanet-db ingest CronJob, so ingest health cannot be seen."
+
+  # The 2026-12-05 shape. Three nightly Jobs failed; at 37h nothing has succeeded since, so
+  # both alerts fire. A manual run created at 38h succeeds at 38h15m; by 40h both are silent
+  # even though the three failed Jobs are still kept by failedJobsHistoryLimit.
+  - interval: 1m
+    name: failed nightly Jobs fire until a later run succeeds
+    input_series:
+      - series: 'kube_cronjob_info{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '1+0x2500'
+      - series: 'kube_cronjob_created{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '0+0x2500'
+      # 0 until the manual run succeeds at 38h15m (minute 2295).
+      - series: 'kube_cronjob_status_last_successful_time{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '0x2294 137700+0x300'
+      - series: 'kube_job_created{namespace="exoplanet-db", job_name="ingest-1"}'
+        values: '36000+0x2500'
+      - series: 'kube_job_created{namespace="exoplanet-db", job_name="ingest-2"}'
+        values: '72000+0x2500'
+      - series: 'kube_job_created{namespace="exoplanet-db", job_name="ingest-3"}'
+        values: '108000+0x2500'
+      - series: 'kube_job_created{namespace="exoplanet-db", job_name="ingest-manual"}'
+        values: '_x2279 136800+0x300'
+      - series: 'kube_job_owner{namespace="exoplanet-db", job_name="ingest-1", owner_kind="CronJob", owner_name="exoplanet-db-ingest-nasa", owner_is_controller="true"}'
+        values: '1+0x2500'
+      - series: 'kube_job_owner{namespace="exoplanet-db", job_name="ingest-2", owner_kind="CronJob", owner_name="exoplanet-db-ingest-nasa", owner_is_controller="true"}'
+        values: '1+0x2500'
+      - series: 'kube_job_owner{namespace="exoplanet-db", job_name="ingest-3", owner_kind="CronJob", owner_name="exoplanet-db-ingest-nasa", owner_is_controller="true"}'
+        values: '1+0x2500'
+      - series: 'kube_job_owner{namespace="exoplanet-db", job_name="ingest-manual", owner_kind="CronJob", owner_name="exoplanet-db-ingest-nasa", owner_is_controller="true"}'
+        values: '_x2279 1+0x300'
+      - series: 'kube_job_failed{namespace="exoplanet-db", job_name="ingest-1", condition="true"}'
+        values: '1+0x2500'
+      - series: 'kube_job_failed{namespace="exoplanet-db", job_name="ingest-2", condition="true"}'
+        values: '1+0x2500'
+      - series: 'kube_job_failed{namespace="exoplanet-db", job_name="ingest-3", condition="true"}'
+        values: '1+0x2500'
+      - series: 'kube_job_failed{namespace="exoplanet-db", job_name="ingest-manual", condition="true"}'
+        values: '_x2279 0+0x300'
+    alert_rule_test:
+      - eval_time: 37h
+        alertname: ExoplanetIngestJobFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: exoplanet-db, job_name: ingest-1, owner_name: exoplanet-db-ingest-nasa}
+            exp_annotations: {summary: "Exoplanet DB ingest Job failed", description: "Job exoplanet-db/ingest-1 from CronJob exoplanet-db-ingest-nasa failed and no run has succeeded since. Check its logs."}
+          - exp_labels: {severity: warning, namespace: exoplanet-db, job_name: ingest-2, owner_name: exoplanet-db-ingest-nasa}
+            exp_annotations: {summary: "Exoplanet DB ingest Job failed", description: "Job exoplanet-db/ingest-2 from CronJob exoplanet-db-ingest-nasa failed and no run has succeeded since. Check its logs."}
+          - exp_labels: {severity: warning, namespace: exoplanet-db, job_name: ingest-3, owner_name: exoplanet-db-ingest-nasa}
+            exp_annotations: {summary: "Exoplanet DB ingest Job failed", description: "Job exoplanet-db/ingest-3 from CronJob exoplanet-db-ingest-nasa failed and no run has succeeded since. Check its logs."}
+      - eval_time: 37h
+        alertname: ExoplanetSourceStale
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: exoplanet-db, cronjob: exoplanet-db-ingest-nasa}
+            exp_annotations: {summary: "Exoplanet DB ingest has not succeeded in over 36 hours", description: "CronJob exoplanet-db/exoplanet-db-ingest-nasa has had no successful run for more than 36 hours. Check the latest Job's logs."}
+      - eval_time: 40h
+        alertname: ExoplanetIngestJobFailed
+        exp_alerts: []
+      - eval_time: 40h
+        alertname: ExoplanetSourceStale
+        exp_alerts: []
+
+  # A failure after a recent success fires at once, long before the 36h stale window.
+  - interval: 1m
+    name: a failed Job newer than the last success fires
+    input_series:
+      - series: 'kube_cronjob_info{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '1+0x1000'
+      - series: 'kube_cronjob_created{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '0+0x1000'
+      - series: 'kube_cronjob_status_last_successful_time{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '50400+0x1000'
+      - series: 'kube_job_created{namespace="exoplanet-db", job_name="ingest-ok"}'
+        values: '50000+0x1000'
+      - series: 'kube_job_created{namespace="exoplanet-db", job_name="ingest-bad"}'
+        values: '54000+0x1000'
+      - series: 'kube_job_owner{namespace="exoplanet-db", job_name="ingest-ok", owner_kind="CronJob", owner_name="exoplanet-db-ingest-nasa", owner_is_controller="true"}'
+        values: '1+0x1000'
+      - series: 'kube_job_owner{namespace="exoplanet-db", job_name="ingest-bad", owner_kind="CronJob", owner_name="exoplanet-db-ingest-nasa", owner_is_controller="true"}'
+        values: '1+0x1000'
+      - series: 'kube_job_failed{namespace="exoplanet-db", job_name="ingest-ok", condition="true"}'
+        values: '0+0x1000'
+      - series: 'kube_job_failed{namespace="exoplanet-db", job_name="ingest-bad", condition="true"}'
+        values: '1+0x1000'
+    alert_rule_test:
+      - eval_time: 16h
+        alertname: ExoplanetIngestJobFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: exoplanet-db, job_name: ingest-bad, owner_name: exoplanet-db-ingest-nasa}
+            exp_annotations: {summary: "Exoplanet DB ingest Job failed", description: "Job exoplanet-db/ingest-bad from CronJob exoplanet-db-ingest-nasa failed and no run has succeeded since. Check its logs."}
+      - eval_time: 16h
+        alertname: ExoplanetSourceStale
+        exp_alerts: []
+
+  # The migration Job has no CronJob owner; its failures are not ingest failures.
+  - interval: 1m
+    name: a failed Job not owned by an ingest CronJob is ignored
+    input_series:
+      - series: 'kube_cronjob_info{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '1+0x1000'
+      - series: 'kube_cronjob_status_last_successful_time{namespace="exoplanet-db", cronjob="exoplanet-db-ingest-nasa"}'
+        values: '50400+0x1000'
+      - series: 'kube_job_created{namespace="exoplanet-db", job_name="exoplanet-db-migrate"}'
+        values: '54000+0x1000'
+      - series: 'kube_job_owner{namespace="exoplanet-db", job_name="exoplanet-db-migrate", owner_kind="", owner_name="", owner_is_controller=""}'
+        values: '1+0x1000'
+      - series: 'kube_job_failed{namespace="exoplanet-db", job_name="exoplanet-db-migrate", condition="true"}'
+        values: '1+0x1000'
+    alert_rule_test:
+      - eval_time: 16h
+        alertname: ExoplanetIngestJobFailed
+        exp_alerts: []
