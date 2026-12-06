@@ -19,7 +19,9 @@ from exoplanet_db.services.reconciliation import angular_distance_arcsec
 
 CATALOGUES = {
     "tess_eb": "TESS eclipsing binaries (Prša et al. 2022, J/ApJS/258/16)",
-    "gaia_dr3_eb": "Gaia DR3 eclipsing binaries (I/358/veb)",
+    "gaia_dr3_eb": "Gaia DR3 eclipsing binaries (I/358/veb); epoch = primary eclipse "
+    "(reference_time + derived_primary_ecl_phase / frequency), BJD_TCB as derived, BJD_TDB "
+    "converted",
     "tess_ten_thousand": "TESS Ten Thousand eclipsing binaries (Kostov et al. 2025, "
     "J/ApJS/279/50 tables 3 and 4)",
     "vsx": "AAVSO International Variable Star Index (B/vsx): every entry with a period, plus "
@@ -33,6 +35,25 @@ VSX_VAR_FLAGS = {
     3: "possible_duplicate",
 }
 VSX_REPORT_URL = "https://vsx.aavso.org/index.php?view=detail.top&oid={oid}"
+
+# Terms of use and the credit a catalogue's provider asks for, as checked on the date given.
+# Served with every novelty answer (checked_sources[].provenance) and stored in each load's
+# snapshot. VizieR's own rules (scientific use free, cite the original authors, commercial
+# use depends on the origin) apply to every catalogue: rights_uri, from each response.
+TERMS: dict[str, dict[str, str]] = {
+    "gaia_dr3_eb": {
+        "licence": "CC BY-NC 3.0 IGO",
+        "licence_url": "https://www.cosmos.esa.int/web/gaia-users/license",
+        "credit": "ESA/Gaia/DPAC",
+        "acknowledgement": "This work has made use of data from the European Space Agency "
+        "(ESA) mission Gaia (https://www.cosmos.esa.int/gaia), processed by the Gaia Data "
+        "Processing and Analysis Consortium (DPAC, "
+        "https://www.cosmos.esa.int/web/gaia/dpac/consortium). Funding for the DPAC has been "
+        "provided by national institutions, in particular the institutions participating in "
+        "the Gaia Multilateral Agreement.",
+        "terms_checked": "2026-12-06",
+    },
+}
 HARMONIC_RATIOS = (0.25, 1 / 3, 0.5, 2.0, 3.0, 4.0)
 PERIOD_UNKNOWN = "eclipsing_period_unknown"
 SAME_STAR_ARCSEC = 2.5
@@ -113,6 +134,8 @@ def report(v: VariableStar) -> dict[str, Any]:
     if v.epoch_jd is not None:
         out["catalog_epoch_jd"] = v.epoch_jd
         out["epoch_time_scale"] = v.epoch_scale
+        if v.epoch_bjd is not None and v.epoch_scale != "BJD_TDB":
+            out["catalog_epoch_bjd_tdb"] = v.epoch_bjd  # converted (Gaia: from TCB)
     if v.source_table:
         out["catalogue_table"] = v.source_table
     if v.catalogue == "vsx":
@@ -274,6 +297,8 @@ async def catalogue_status(session: AsyncSession) -> list[dict[str, Any]]:
             entry["provenance"] = {
                 "snapshot_id": snap.id,
                 **{k: metrics.get(k) for k in PROVENANCE_KEYS if metrics.get(k) is not None},
+                # current terms, also for loads made before they were recorded
+                **TERMS.get(cat, {}),
             }
         out.append(entry)
     return out
