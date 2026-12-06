@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
 )
@@ -305,10 +306,19 @@ class VariableStar(Base):
     name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     ra_deg: Mapped[float] = mapped_column(Float, nullable=False)
     dec_deg: Mapped[float] = mapped_column(Float, nullable=False)
-    period_d: Mapped[float] = mapped_column(Float, nullable=False)
+    # None only for VSX eclipsing / ellipsoidal entries the catalogue gives no period for
+    period_d: Mapped[float | None] = mapped_column(Float, nullable=True)
     var_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     mag: Mapped[float | None] = mapped_column(Float, nullable=True)
     mag_band: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    # BJD_TDB only (TESS EBs); VSX epochs are HJD and go in epoch_jd with their scale
     epoch_bjd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    epoch_jd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    epoch_scale: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    # VSX flags, verbatim: V (0 variable, 1 suspected, 2 constant or non-existent,
+    # 3 possible duplicate), l_Period and u_Period
+    var_flag: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    period_limit_flag: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    period_uncertainty_flag: Mapped[str | None] = mapped_column(String(2), nullable=True)
 
     __table_args__ = (Index("idx_variable_stars_coords", "dec_deg", "ra_deg"),)

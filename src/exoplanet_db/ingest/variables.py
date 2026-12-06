@@ -1,30 +1,42 @@
 """Loads eclipsing-binary and variable-star catalogues from VizieR into variable_stars.
 
-TESS EBs (4.6k), Gaia DR3 eclipsing binaries (2.2M) and every VSX entry with a period
-(~4.8M). Only the columns contamination checks need are fetched, in declination bands so
-no single response is large, from whichever VizieR mirror answers (see ingest.vizier).
-The catalogues change rarely (VSX monthly, the others are fixed releases), so a catalogue
-loaded within REFRESH_DAYS is skipped unless forced.
+TESS EBs (4.6k), Gaia DR3 eclipsing binaries (2.2M) and from VSX every entry with a period
+(~4.8M) plus the E*-type entries (eclipsing, ellipsoidal) that have none. Only the columns
+contamination checks need are fetched, in declination bands so no single response is
+large, from whichever VizieR mirror answers (see ingest.vizier). The catalogues change
+rarely (VSX monthly, the others are fixed releases), so a catalogue loaded within
+REFRESH_DAYS by the current LOADER_VERSION is skipped unless forced.
+
+Each load is one published_snapshots row whose validation_metrics record what was read:
+the VizieR table and its version, citation and licence URI as the response states them,
+the selection, and one receipt per request (mirror, full URL, rows, SHA-256 and size of
+the exact response bytes). TAPVizieR is offline (see ingest.vizier), so the recorded
+queries are ASU requests, not ADQL.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import delete, func, insert, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exoplanet_db.ingest import vizier
 from exoplanet_db.models import PublishedSnapshot, VariableStar
+from exoplanet_db.services.variables import binary_class
 
 logger = logging.getLogger(__name__)
 
 REFRESH_DAYS = 30
+# Bump when a load stores something new, so the next nightly run reloads every catalogue.
+# 2: VSX flags, epoch scale, period-less eclipsing entries, per-request receipts.
+LOADER_VERSION = 2
 BAND_DEG = 5.0
 COLUMNS = (
     "catalogue",
@@ -37,15 +49,27 @@ COLUMNS = (
     "mag",
     "mag_band",
     "epoch_bjd",
+    "epoch_jd",
+    "epoch_scale",
+    "var_flag",
+    "period_limit_flag",
+    "period_uncertainty_flag",
 )
+CITATIONS = {
+    "tess_eb": "Prša A. et al. 2022, ApJS 258, 16 (2022ApJS..258...16P)",
+    "gaia_dr3_eb": "Mowlavi N. et al. 2023, A&A 674, A16 (2023A&A...674A..16M)",
+    "vsx": "Watson C.L., Henden A.A., Price A. 2006, SASS 25, 47 (2006SASS...25...47W); "
+    "AAVSO International Variable Star Index",
+}
 
 
 def _f(value: str | None) -> float | None:
+    """A finite float, or None for blanks, junk, NaN and overflow ("1e400" is inf)."""
     try:
         v = float(value) if value not in (None, "") else None
     except ValueError:
         return None
-    return v if v is not None and v == v else None  # drop NaN
+    return v if v is not None and math.isfinite(v) else None
 
 
 def _s(value: str | None, size: int) -> str | None:
@@ -53,11 +77,19 @@ def _s(value: str | None, size: int) -> str | None:
     return v[:size] or None
 
 
+def _i(value: str | None) -> int | None:
+    try:
+        return int((value or "").strip())
+    except ValueError:
+        return None
+
+
 def _tess_eb(r: dict[str, str]) -> tuple | None:
     period, bjd0 = _f(r.get("Per")), _f(r.get("BJD0"))
     if not period or period <= 0:
         return None
     tic = r["TIC"].strip().lstrip("0") or "0"  # ASU zero-pads this column ("0185259483")
+    bjd = bjd0 + 2457000.0 if bjd0 is not None else None  # published as BJD - 2457000
     return (
         "tess_eb",
         tic,
@@ -68,7 +100,12 @@ def _tess_eb(r: dict[str, str]) -> tuple | None:
         "EB",
         _f(r.get("Tmag")),
         "T",
-        bjd0 + 2457000.0 if bjd0 is not None else None,
+        bjd,
+        bjd,
+        "BJD_TDB" if bjd is not None else None,
+        None,
+        None,
+        None,
     )
 
 
@@ -87,13 +124,15 @@ def _gaia_eb(r: dict[str, str]) -> tuple | None:
         _f(r.get("magModRef")),
         "G",
         None,  # TimeRef is on Gaia's own time scale; not converted
+        None,
+        None,
+        None,
+        None,
+        None,
     )
 
 
-def _vsx(r: dict[str, str]) -> tuple | None:
-    period = _f(r.get("Period"))
-    if not period or period <= 0:
-        return None
+def _vsx_row(r: dict[str, str], period: float | None) -> tuple:
     epoch = _f(r.get("Epoch"))
     return (
         "vsx",
@@ -105,36 +144,78 @@ def _vsx(r: dict[str, str]) -> tuple | None:
         _s(r.get("Type"), 32),
         _f(r.get("max")),
         _s(r.get("n_max"), 8),
-        epoch if epoch and epoch > 2400000 else None,
+        None,  # VSX epochs are HJD, not BJD
+        epoch,
+        "HJD" if epoch is not None else None,  # B/vsx: "Epoch of maximum or minimum (HJD)"
+        _i(r.get("V")),
+        _s(r.get("l_Period"), 2),
+        _s(r.get("u_Period"), 2),
     )
 
 
-# catalogue -> (VizieR table, columns, declination column, row parser, banded, filters)
-# The filters drop rows the parser would discard anyway (VSX: half its rows have no period).
-SPECS: dict[str, tuple[str, tuple[str, ...], str, Any, bool, dict[str, str]]] = {
+def _vsx(r: dict[str, str]) -> tuple | None:
+    period = _f(r.get("Period"))
+    if not period or period <= 0:
+        return None
+    return _vsx_row(r, period)
+
+
+def _vsx_no_period(r: dict[str, str]) -> tuple | None:
+    """An E*-type entry without a period: kept if it is an eclipsing or ellipsoidal binary
+    (or an EP transit), so cone checks still see it. EXOR and the like are dropped."""
+    if _f(r.get("Period")):
+        return None  # the periodic pass has it
+    if binary_class("vsx", r.get("Type")) == "other":
+        return None
+    return _vsx_row(r, None)
+
+
+# catalogue -> (VizieR table, columns, declination column, banded, passes)
+# Each pass is (server-side filters, row parser, what it selects). The filters drop rows the
+# parser would discard anyway (VSX: half its rows have no period); passes never overlap.
+Pass = tuple[dict[str, str], Any, str]
+SPECS: dict[str, tuple[str, tuple[str, ...], str, bool, tuple[Pass, ...]]] = {
     "tess_eb": (
         "J/ApJS/258/16/tess-ebs",
         ("TIC", "RAJ2000", "DEJ2000", "Tmag", "BJD0", "Per"),
         "DEJ2000",
-        _tess_eb,
         False,
-        {},
+        (({}, _tess_eb, "every entry with Per > 0"),),
     ),
     "gaia_dr3_eb": (
         "I/358/veb",
         ("Source", "RA_ICRS", "DE_ICRS", "Freq", "magModRef"),
         "DE_ICRS",
-        _gaia_eb,
         True,
-        {},
+        (({}, _gaia_eb, "every entry with Freq > 0 (period = 1/Freq)"),),
     ),
     "vsx": (
         "B/vsx/vsx",
-        ("OID", "Name", "RAJ2000", "DEJ2000", "Type", "Period", "max", "n_max", "Epoch"),
+        (
+            "OID",
+            "Name",
+            "V",
+            "RAJ2000",
+            "DEJ2000",
+            "Type",
+            "l_Period",
+            "Period",
+            "u_Period",
+            "max",
+            "n_max",
+            "Epoch",
+        ),
         "DEJ2000",
-        _vsx,
         True,
-        {"Period": ">0"},
+        (
+            ({"Period": ">0"}, _vsx, "every entry with Period > 0"),
+            (
+                {"Type": "E*", "Period": "NULL"},
+                _vsx_no_period,
+                "entries with no period whose type is eclipsing (E, EA, EB, EW), "
+                "ellipsoidal (ELL) or a transit (EP)",
+            ),
+        ),
     ),
 }
 
@@ -160,9 +241,15 @@ BAND_ATTEMPTS = 3
 RETRY_PAUSE_S = 30.0
 
 
-def _fetch(client: httpx.AsyncClient, table: str, columns, constraints: dict[str, str]):
+def _fetch(
+    client: httpx.AsyncClient,
+    table: str,
+    columns,
+    constraints: dict[str, str],
+    receipt: dict[str, Any] | None = None,
+):
     """Stream one VizieR read as dict rows (a dense band can hold a million rows)."""
-    return vizier.stream_rows(client, table, columns, constraints)
+    return vizier.stream_rows(client, table, columns, constraints, receipt=receipt)
 
 
 async def _insert(session: AsyncSession, rows: list[tuple]) -> None:
@@ -186,17 +273,21 @@ async def _load_band(
     constraints: dict[str, str],
     parse,
     sleep=None,
+    receipt: dict[str, Any] | None = None,
 ) -> int:
     """Insert one band in chunks; a failed attempt rolls back to a savepoint and retries.
 
     Each attempt already tries every mirror, so the pause between attempts is for an
-    outage that clears in minutes, or a mirror that broke off mid-response."""
+    outage that clears in minutes, or a mirror that broke off mid-response. `receipt` ends
+    up describing the attempt whose rows were kept."""
     sleep = sleep or asyncio.sleep
+    receipt = {} if receipt is None else receipt
     for attempt in range(BAND_ATTEMPTS):
         savepoint = await session.begin_nested()
         count, chunk = 0, []
+        receipt.clear()
         try:
-            async with aclosing(_fetch(client, table, columns, constraints)) as rows:
+            async with aclosing(_fetch(client, table, columns, constraints, receipt)) as rows:
                 async for raw in rows:
                     row = parse(raw)
                     if row is None or row[3] is None or row[4] is None:
@@ -207,6 +298,8 @@ async def _load_band(
                         count, chunk = count + len(chunk), []
             await _insert(session, chunk)
             await savepoint.commit()
+            receipt["rows_loaded"] = count + len(chunk)
+            receipt["attempt"] = attempt + 1
             return count + len(chunk)
         except (httpx.HTTPError, vizier.VizierError):
             await savepoint.rollback()
@@ -221,15 +314,23 @@ async def load_catalogue(
     session: AsyncSession, catalogue: str, client: httpx.AsyncClient | None = None
 ) -> int:
     """Replace one catalogue's rows in a single transaction (readers see old or new, never half)."""
-    table, cols, dec_col, parse, banded, filters = SPECS[catalogue]
+    table, cols, dec_col, banded, passes = SPECS[catalogue]
     own = client is None
     client = client or httpx.AsyncClient(timeout=vizier.TIMEOUT)
-    total = 0
+    total, receipts, rows_by_pass = 0, [], []
     try:
         await session.execute(delete(VariableStar).where(VariableStar.catalogue == catalogue))
-        for band in _bands(banded):
-            constraints = {**filters, **_band_filter(dec_col, band)}
-            total += await _load_band(session, client, table, cols, constraints, parse)
+        for filters, parse, selects in passes:
+            loaded = 0
+            for band in _bands(banded):
+                constraints = {**filters, **_band_filter(dec_col, band)}
+                receipt: dict[str, Any] = {}
+                loaded += await _load_band(
+                    session, client, table, cols, constraints, parse, receipt=receipt
+                )
+                receipts.append(receipt)
+            rows_by_pass.append({"selection": selects, "filters": filters, "rows": loaded})
+            total += loaded
         if total == 0:
             raise ValueError(f"{catalogue}: VizieR returned no rows")
         now = datetime.now(UTC)
@@ -239,7 +340,7 @@ async def load_catalogue(
                 snapshot_utc=now,
                 record_count=total,
                 status="validated",
-                validation_metrics={"vizier_table": table},
+                validation_metrics=provenance(catalogue, receipts, rows_by_pass),
                 published_at=now,
             )
         )
@@ -253,27 +354,81 @@ async def load_catalogue(
     return total
 
 
+# Facts the response preamble states once per catalogue rather than per request
+_CATALOGUE_FACTS = (
+    "resource_title",
+    "table_title",
+    "publication_date",
+    "cites",
+    "rights_uri",
+    "reference_url",
+)
+_REQUEST_FACTS = (
+    "constraints",
+    "mirror",
+    "url",
+    "request_date",
+    "rows",
+    "rows_loaded",
+    "attempt",
+    "response_sha256",
+    "response_bytes",
+)
+
+
+def provenance(
+    catalogue: str, receipts: list[dict[str, Any]], rows_by_pass: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """validation_metrics for one load: what was asked, of whom, and what came back."""
+    table, cols, _, _, _ = SPECS[catalogue]
+    facts: dict[str, Any] = {}
+    for r in receipts:
+        for key in _CATALOGUE_FACTS:
+            if r.get(key) and key not in facts:
+                facts[key] = r[key]
+    title = facts.get("table_title") or ""
+    version = title.split("Version", 1)[1].split("(")[0].strip(" ,") if "Version" in title else None
+    return {
+        "loader_version": LOADER_VERSION,
+        "vizier_table": table,
+        "columns": list(cols),
+        "protocol": "ASU-TSV (TAPVizieR offline since 2026-11)",
+        "selection": "; ".join(f"{p['selection']}: {p['rows']}" for p in rows_by_pass),
+        "passes": rows_by_pass,
+        "catalogue_version": version,
+        "citation": CITATIONS[catalogue],
+        **facts,
+        "requests": [{k: r.get(k) for k in _REQUEST_FACTS} for r in receipts],
+    }
+
+
 async def refresh_catalogues(session: AsyncSession, force: bool = False) -> dict[str, Any]:
-    """Load each catalogue that is missing or older than REFRESH_DAYS (all of them if force)."""
+    """Load each catalogue that is missing, older than REFRESH_DAYS, or loaded by an older
+    LOADER_VERSION (all of them if force)."""
     out: dict[str, Any] = {}
     cutoff = datetime.now(UTC) - timedelta(days=REFRESH_DAYS)
     async with httpx.AsyncClient(timeout=vizier.TIMEOUT) as client:
         for catalogue in SPECS:
-            last = (
+            snap = (
                 await session.execute(
-                    select(func.max(PublishedSnapshot.snapshot_utc)).where(
-                        PublishedSnapshot.source_name == f"variables:{catalogue}"
-                    )
+                    select(PublishedSnapshot)
+                    .where(PublishedSnapshot.source_name == f"variables:{catalogue}")
+                    .order_by(PublishedSnapshot.snapshot_utc.desc())
+                    .limit(1)
                 )
-            ).scalar()
+            ).scalar_one_or_none()
+            last = snap.snapshot_utc if snap else None
             if last is not None and last.tzinfo is None:
                 last = last.replace(tzinfo=UTC)
+            current = (
+                snap and (snap.validation_metrics or {}).get("loader_version") == LOADER_VERSION
+            )
             present = (
                 await session.execute(
                     select(VariableStar.id).where(VariableStar.catalogue == catalogue).limit(1)
                 )
             ).first()
-            if not force and present and last and last > cutoff:
+            if not force and present and current and last and last > cutoff:
                 out[catalogue] = f"fresh ({last.date()})"
                 continue
             out[catalogue] = await load_catalogue(session, catalogue, client)

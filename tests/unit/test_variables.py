@@ -133,7 +133,7 @@ def test_score_same_star_listing_and_known_transit():
 async def test_load_catalogue_and_refresh(factory, monkeypatch):
     calls = []
 
-    async def fake_fetch(client, table, columns, constraints):
+    async def fake_fetch(client, table, columns, constraints, receipt=None):
         for row in _fake_rows(table, constraints):
             yield row
 
@@ -194,7 +194,7 @@ async def test_load_catalogue_and_refresh(factory, monkeypatch):
         assert rows["gaia_dr3_eb"].period_d == 2.0  # 1 / frequency
         assert rows["vsx"].name == "V1 Foo" and rows["vsx"].var_type == "EA"
         assert rows["tess_eb"].source_id == "5"
-        assert len([t for t, _ in calls if t == "B/vsx/vsx"]) == 36  # 5-degree bands
+        assert len([t for t, _ in calls if t == "B/vsx/vsx"]) == 72  # 5-degree bands, 2 passes
 
         # fresh catalogues are skipped; forced reloads replace rows rather than adding
         calls.clear()
@@ -219,7 +219,7 @@ async def test_load_catalogue_and_refresh(factory, monkeypatch):
 
 
 async def test_empty_catalogue_response_keeps_old_rows(factory, monkeypatch):
-    async def empty(client, table, columns, constraints):
+    async def empty(client, table, columns, constraints, receipt=None):
         return
         yield
 
@@ -236,7 +236,7 @@ async def test_band_retries_after_pause_and_keeps_no_partial_rows(factory, monke
     """A read that breaks off is rolled back, paused, and read again from the start."""
     attempts, pauses = [], []
 
-    async def flaky(client, table, columns, constraints):
+    async def flaky(client, table, columns, constraints, receipt=None):
         attempts.append(1)
         yield {"TIC": "7", "RAJ2000": "1", "DEJ2000": "2", "Per": "1.5", "BJD0": ""}
         if len(attempts) == 1:
@@ -247,7 +247,8 @@ async def test_band_retries_after_pause_and_keeps_no_partial_rows(factory, monke
 
     monkeypatch.setattr(ingest, "_fetch", flaky)
     async with factory() as s:
-        table, cols, _, parse, _, _ = ingest.SPECS["tess_eb"]
+        table, cols, _, _, passes = ingest.SPECS["tess_eb"]
+        parse = passes[0][1]
         n = await ingest._load_band(s, None, table, cols, {}, parse, sleep=sleep)
         await s.commit()
         assert n == 1 and pauses == [ingest.RETRY_PAUSE_S]
@@ -255,7 +256,7 @@ async def test_band_retries_after_pause_and_keeps_no_partial_rows(factory, monke
 
 
 async def test_band_gives_up_after_all_attempts(factory, monkeypatch):
-    async def down(client, table, columns, constraints):
+    async def down(client, table, columns, constraints, receipt=None):
         raise vizier.VizierUnavailable("no VizieR mirror served it")
         yield
 
@@ -264,6 +265,7 @@ async def test_band_gives_up_after_all_attempts(factory, monkeypatch):
 
     monkeypatch.setattr(ingest, "_fetch", down)
     async with factory() as s:
-        table, cols, _, parse, _, _ = ingest.SPECS["tess_eb"]
+        table, cols, _, _, passes = ingest.SPECS["tess_eb"]
+        parse = passes[0][1]
         with pytest.raises(vizier.VizierUnavailable):
             await ingest._load_band(s, None, table, cols, {}, parse, sleep=sleep)

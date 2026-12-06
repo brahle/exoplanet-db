@@ -531,8 +531,13 @@ async def check_novelty(
       (1/4, 1/3, 1/2, 2, 3, 4), with every catalogue that reports each one
     - variable_matches: TESS EB, Gaia DR3 eclipsing binaries and VSX variables inside the
       cone at the period or a harmonic; a binary within a pixel or two is the usual source
-      of a false transit. known_transit marks VSX "EP" entries (already-reported transits)
-    - checked_sources: every catalogue with its coverage (last ingest, pinned commit)
+      of a false transit. known_transit marks VSX "EP" entries (already-reported transits).
+      Each lists the entry as published (type and flags verbatim, binary_class, VSX
+      report_url); eclipsing_period_unknown entries have no catalogue period to compare
+      and do not set the status
+    - checked_sources: every catalogue with its coverage (last ingest, pinned commit; for
+      the variable catalogues the version, citation, licence URI and snapshot_id, whose
+      request receipts are at /v1/snapshots/{snapshot_id})
     The default 120 arcsec cone covers the ~2 arcmin over which TESS apertures pick up
     neighbours' light (a pixel is 21 arcsec); it is capped at 3600. For many signals use
     check_novelty_bulk.
