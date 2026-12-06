@@ -186,6 +186,7 @@ async def test_load_catalogue_and_refresh(factory, monkeypatch):
         return []
 
     monkeypatch.setattr(ingest, "_fetch", fake_fetch)
+    monkeypatch.delitem(ingest.SPECS, "tess_ten_thousand")  # its own tests: test_tess_ten_thousand
     async with factory() as s:
         out = await ingest.refresh_catalogues(s)
         assert out == {"tess_eb": 1, "gaia_dr3_eb": 1, "vsx": 1}

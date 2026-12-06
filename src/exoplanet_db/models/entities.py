@@ -320,5 +320,8 @@ class VariableStar(Base):
     var_flag: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     period_limit_flag: Mapped[str | None] = mapped_column(String(2), nullable=True)
     period_uncertainty_flag: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    # The catalogue's own table a row came from, where it publishes several (TESS Ten
+    # Thousand: table3 new EBs, table4 previously known EBs)
+    source_table: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
     __table_args__ = (Index("idx_variable_stars_coords", "dec_deg", "ra_deg"),)

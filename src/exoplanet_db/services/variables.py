@@ -20,6 +20,8 @@ from exoplanet_db.services.reconciliation import angular_distance_arcsec
 CATALOGUES = {
     "tess_eb": "TESS eclipsing binaries (Prša et al. 2022, J/ApJS/258/16)",
     "gaia_dr3_eb": "Gaia DR3 eclipsing binaries (I/358/veb)",
+    "tess_ten_thousand": "TESS Ten Thousand eclipsing binaries (Kostov et al. 2025, "
+    "J/ApJS/279/50 tables 3 and 4)",
     "vsx": "AAVSO International Variable Star Index (B/vsx): every entry with a period, plus "
     "E*-type (eclipsing / ellipsoidal) entries without one",
 }
@@ -44,6 +46,7 @@ SIGNAL_RATIOS = (0.5, 2.0)
 
 
 _ECLIPSING_TYPES = {"E", "EA", "EB", "EW"}
+BINARY_CATALOGUES = ("tess_eb", "gaia_dr3_eb", "tess_ten_thousand")
 
 
 def _type_bases(var_type: str | None) -> list[str]:
@@ -63,7 +66,7 @@ def _type_bases(var_type: str | None) -> list[str]:
 def binary_class(catalogue: str, var_type: str | None) -> str:
     """eclipsing, ellipsoidal, transit (VSX EP: an already-reported exoplanet transit) or
     other. The binary catalogues list eclipsing binaries only."""
-    if catalogue in ("tess_eb", "gaia_dr3_eb"):
+    if catalogue in BINARY_CATALOGUES:
         return "eclipsing"
     bases = _type_bases(var_type)
     if any(b in _ECLIPSING_TYPES for b in bases):
@@ -110,6 +113,8 @@ def report(v: VariableStar) -> dict[str, Any]:
     if v.epoch_jd is not None:
         out["catalog_epoch_jd"] = v.epoch_jd
         out["epoch_time_scale"] = v.epoch_scale
+    if v.source_table:
+        out["catalogue_table"] = v.source_table
     if v.catalogue == "vsx":
         if v.var_flag is not None:
             out["vsx_var_flag"] = VSX_VAR_FLAGS.get(v.var_flag, str(v.var_flag))
