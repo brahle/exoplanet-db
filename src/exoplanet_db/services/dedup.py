@@ -172,6 +172,16 @@ async def _settle(session: AsyncSession, sig: _Sig) -> None:
         signal.current_disposition = "confirmed_planet"
     elif best.source_name == "nasa_toi" and best.reported_disposition:
         signal.current_disposition = best.reported_disposition
+    elif best.source_name != "exofop_ctoi":
+        # No NASA or ExoFOP report: an exoplanet-candidates dossier's assessment outranks a
+        # community catalogue's verdict, as at ingest (git_dossier / eumemic)
+        dossier = min(
+            (r for r in reports if r.source_name.startswith("git:")),
+            key=lambda r: r.source_key,
+            default=None,
+        )
+        if dossier is not None and dossier.reported_disposition:
+            signal.current_disposition = dossier.reported_disposition
     fits = {
         f.report_id: f
         for f in (

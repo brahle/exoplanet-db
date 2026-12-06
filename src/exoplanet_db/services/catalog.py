@@ -42,6 +42,39 @@ def _vetting(report: Report) -> dict[str, Any] | None:
     return {**vetting, "url": url}
 
 
+# Attached as evidence; they classify nothing (dedup.EVIDENCE_ONLY_SOURCES)
+EVIDENCE_ONLY_SOURCES = {"eumemic/exoplanets:vetting"}
+
+
+def _tier(report: Report) -> str | None:
+    raw = report.raw_payload if isinstance(report.raw_payload, dict) else {}
+    if report.source_name != "eumemic/exoplanets":
+        return None
+    source = raw.get("_source") if isinstance(raw.get("_source"), dict) else {}
+    return source.get("tier_as_published") or raw.get("tier") or None
+
+
+def _verdict(report: Report) -> str | None:
+    """eumemic's own words for why a row was not counted, when it gives them."""
+    raw = report.raw_payload if isinstance(report.raw_payload, dict) else {}
+    if report.source_name != "eumemic/exoplanets":
+        return None
+    reason = str(raw.get("c_reason") or "").strip()
+    return reason or None
+
+
+def _provenance(report: Report) -> dict[str, Any] | None:
+    """Where a community-catalogue row came from: commit, file, row, line and SHA-256s."""
+    raw = report.raw_payload if isinstance(report.raw_payload, dict) else {}
+    source = raw.get("_source")
+    if not isinstance(source, dict):
+        return None
+    out = dict(source)
+    if isinstance(raw.get("_occurrences"), list):
+        out["occurrences"] = raw["_occurrences"]
+    return out
+
+
 class CatalogService:
     """
     Shared Service Layer for Exoplanet DB.
@@ -292,9 +325,25 @@ class CatalogService:
                 "commit_sha": r.commit_sha,
                 "retrieval_utc": r.retrieval_utc,
                 "reported_disposition": r.reported_disposition,
+                "tier": _tier(r),
+                "provenance": _provenance(r),
                 "vetting": _vetting(r),
             }
             for r in reports
+        ]
+        # Reports that classify the signal differently from its current disposition: an
+        # external verdict that was not adopted (e.g. eumemic "likely EB" on a dossier's
+        # unclassified signal) or an older release. Shown, never silently dropped.
+        conflicts = [
+            {
+                k: src[k]
+                for k in ("source_name", "source_key", "reported_disposition", "tier", "url")
+            }
+            | {"verdict": _verdict(r)}
+            for r, src in zip(reports, sources)
+            if r.reported_disposition
+            and r.reported_disposition != signal.current_disposition
+            and r.source_name not in EVIDENCE_ONLY_SOURCES
         ]
         fit = self._preferred_fit(signal)
         primary = next(
@@ -315,6 +364,7 @@ class CatalogService:
                 "tess_mag": target.tess_mag,
             },
             "system": [physical(s) for s in siblings],
+            "disposition_conflicts": conflicts,
             "dossiers": dossiers(signal),
         }
 

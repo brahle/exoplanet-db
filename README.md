@@ -10,7 +10,10 @@ AI agent-friendly, lightweight exoplanet database and public portal with first-c
 - **Multi-Source Ingestion**:
   - NASA Exoplanet Archive TAP (`ps` individual references as Reports, `pscomppars` composite view, `toi`).
   - ExoFOP TOIs & Community TOIs (CTOIs).
-  - Curated community discoveries (`eumemic/exoplanets` CC BY 4.0).
+  - Curated community discoveries (`eumemic/exoplanets` CC BY 4.0): every row of its candidate tables,
+    counted or not, as a report with its tier as published and its commit, file, row and SHA-256s.
+    Rows that contradict the documented columns are rejected and listed in the snapshot. Its verdict
+    never overrides an exoplanet-candidates dossier; disagreements are listed as disposition conflicts.
   - Versioned Git candidate dossiers (`brahle/exoplanet-candidates`). Each `candidate.json` is validated
     against the contract its `schema_version` names (1.0-1.4, copied unchanged with their hashes from
     the commit in `src/exoplanet_db/schemas/candidate_contracts/SOURCE.json`); unknown versions are

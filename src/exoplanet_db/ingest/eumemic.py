@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import logging
+import math
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,6 +30,109 @@ EUMEMIC_DATA_ATTRIBUTION = (
 )
 
 
+BJD_OFFSET = 2457000.0
+# Column conventions from results_public/README.md at the pinned commit ("Time" and "Units"):
+# candidate tables give TIC, P_d and P_err in days, T0_BJD as a full BJD_TDB, T14_h in hours
+# and depth_ppm in ppm; the signal tables (vetted_signals*) give t0 in BTJD. Values are read by
+# column name with these conventions; a value that contradicts its column (a T0_BJD that is
+# not a full Julian date) rejects the row instead of being reinterpreted by its magnitude.
+REQUIRED_CANDIDATE_COLUMNS = ("TIC", "P_d", "T0_BJD")
+MIN_FULL_JD = 2400000.0
+# eumemic's own tolerance when it matches rows across its tables (tiers_earlier_candidates)
+SAME_SIGNAL_REL_PERIOD = 2e-4
+
+
+def row_seal(row: dict[str, Any]) -> str:
+    """SHA-256 of a CSV row as parsed (column -> text), independent of column order."""
+    canonical = json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _number(row: dict[str, Any], column: str, required: bool) -> float | None:
+    text = (row.get(column) or "").strip()
+    if not text:
+        if required:
+            raise ValueError(f"{column} is empty")
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        raise ValueError(f"{column} {text!r} is not a number") from None
+    if not math.isfinite(value):
+        raise ValueError(f"{column} {text!r} is not finite")
+    return value
+
+
+def parse_table(
+    csv_text: str, source_file: str = "", file_sha256: str | None = None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(rows, rejected) of one eumemic candidate table.
+
+    Every data row is accounted for: it parses, or it is returned in `rejected` with its
+    position, seal, reason and raw fields. A table without the required columns raises.
+    """
+    reader = csv.DictReader(io.StringIO(csv_text.strip()))
+    missing = [c for c in REQUIRED_CANDIDATE_COLUMNS if c not in (reader.fieldnames or [])]
+    if missing:
+        raise ValueError(f"{source_file or 'table'} lacks columns {missing}")
+    rows: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    for n, r in enumerate(reader, start=1):
+        raw = {k: v for k, v in r.items() if k is not None}
+        position = {
+            "file": source_file,
+            "row": n,
+            "line": reader.line_num,
+            "row_sha256": row_seal(raw),
+            "file_sha256": file_sha256,
+        }
+        tic = (raw.get("TIC") or "").strip()
+        try:
+            if not tic.isdigit():
+                raise ValueError(f"TIC {tic!r} is not a TIC number")
+            period = _number(raw, "P_d", required=True)
+            t0 = _number(raw, "T0_BJD", required=True)
+            assert period is not None and t0 is not None
+            if period <= 0:
+                raise ValueError(f"P_d {period} is not positive")
+            if t0 < MIN_FULL_JD:
+                raise ValueError(f"T0_BJD {t0} is not a full BJD_TDB")
+            period_err = _number(raw, "P_err", required=False)
+            duration = _number(raw, "T14_h", required=False)
+            depth = _number(raw, "depth_ppm", required=False)
+        except ValueError as exc:
+            rejected.append({**position, "reason": str(exc), "raw": raw})
+            continue
+        tier_label = (raw.get("tier") or "").strip()
+        legacy_key = f"TIC{tic}_P{period:.3f}"
+        label = (raw.get("label") or "").strip()
+        rows.append(
+            {
+                "tic": tic,
+                # eumemic's published identifier (candidates/TIC<id>_P<period> naming). It stays
+                # with a signal when a refit moves P_d across a rounding boundary, unlike a key
+                # rounded from P_d; tables without it fall back to that rounding.
+                "source_key": (raw.get("candidate_id") or "").strip() or legacy_key,
+                "legacy_key": legacy_key,
+                "candidate_id": label or f"TIC {tic} ({period:.3f} d)",
+                "period_d": period,
+                "period_err_d": period_err,
+                "t0_btjd": t0 - BJD_OFFSET,
+                "t0_bjd_tdb": t0,
+                "t0_err_d": None,  # candidate tables publish no T0 uncertainty
+                "depth_ppm": depth,
+                "duration_h": duration,
+                "tier": tier_label.upper(),
+                "status": raw.get("status") or "planet_candidate",
+                "ra_deg": None,
+                "dec_deg": None,
+                "raw": raw,
+                "provenance": {**position, "tier_as_published": tier_label or None},
+            }
+        )
+    return rows, rejected
+
+
 class EumemicIngest:
     """
     Community adapter for eumemic/exoplanets catalog.
@@ -38,13 +144,19 @@ class EumemicIngest:
         self.session = session
         self._touched: set[str] = set()
         self._best: dict[str, str] = {}
+        # Tier labels outside eumemic's documented set: our mapping is out of date
+        self.unknown_tiers: dict[str, int] = {}
+        self.adopted_keys = 0
 
     async def _settle_disposition(self, signal: Signal, disposition: str) -> None:
-        """eumemic sets the disposition only of signals no NASA or ExoFOP table reports.
+        """eumemic sets the disposition only of signals no NASA or ExoFOP table and no
+        exoplanet-candidates dossier reports.
 
-        It outranks our own unvetted dossiers (their investigation is the reason to ingest
-        discarded signals at all). Within one run the most favourable eumemic verdict wins, so a
-        signal counted in one release and dropped in another stays a candidate.
+        Its verdict on a dossier's signal is an external report, kept on the report and shown
+        as a disposition conflict, not a falsification that overwrites our own assessment
+        (plan 4619b17a precedence: local dossier, NASA, then community catalogues). Within one
+        run the most favourable eumemic verdict wins, so a signal counted in one release and
+        dropped in another stays a candidate.
         """
         best = self._best.get(signal.id)
         if best is not None and DISPOSITION_ORDER[best] <= DISPOSITION_ORDER[disposition]:
@@ -55,7 +167,8 @@ class EumemicIngest:
                 select(Report.id)
                 .where(
                     Report.signal_id == signal.id,
-                    Report.source_name.in_(("nasa_pscomppars", "nasa_toi", "exofop_ctoi")),
+                    Report.source_name.in_(("nasa_pscomppars", "nasa_toi", "exofop_ctoi"))
+                    | Report.source_name.startswith("git:"),
                 )
                 .limit(1)
             )
@@ -64,69 +177,8 @@ class EumemicIngest:
             signal.current_disposition = disposition
 
     def parse_candidates_csv(self, csv_content: str) -> list[dict[str, Any]]:
-        """Parses eumemic candidates.csv into typed dictionaries."""
-        reader = csv.DictReader(io.StringIO(csv_content.strip()))
-        rows = []
-        for r in reader:
-            # Handle possible key naming variations across candidates.csv and candidates_allsky.csv
-            tic = (r.get("tic") or r.get("TIC") or r.get("tic_id") or r.get("tid") or "").strip()
-            period_str = r.get("period") or r.get("P_d") or r.get("pl_orbper") or r.get("period_d")
-            t0_str = (
-                r.get("t0")
-                or r.get("T0_BJD")
-                or r.get("t0_bjd")
-                or r.get("pl_tranmid")
-                or r.get("epoch")
-            )
-            tier = (r.get("tier") or r.get("Tier") or "").strip()
-            status = r.get("status") or r.get("disposition") or "planet_candidate"
-            depth_str = r.get("depth") or r.get("depth_ppm") or r.get("pl_trandep")
-            dur_str = (
-                r.get("duration") or r.get("T14_h") or r.get("duration_h") or r.get("pl_trandur")
-            )
-            ra_str = r.get("ra") or r.get("ra_deg")
-            dec_str = r.get("dec") or r.get("dec_deg")
-            p_err_val = r.get("P_err") or r.get("period_err")
-            t0_err_val = r.get("t0_err") or r.get("T0_err")
-            label = (r.get("label") or r.get("candidate_id") or "").strip()
-
-            if not tic or not period_str or not t0_str:
-                continue
-
-            try:
-                period = float(period_str)
-                t0_raw = float(t0_str)
-                # Normalise to BTJD and BJD_TDB
-                if t0_raw > 2400000:
-                    bjd_tdb = t0_raw
-                    btjd = t0_raw - 2457000.0
-                else:
-                    btjd = t0_raw
-                    bjd_tdb = t0_raw + 2457000.0
-
-                rows.append(
-                    {
-                        "tic": tic,
-                        # Stable across releases; mirrors eumemic's candidates/TIC<id>_P<period> naming
-                        "source_key": f"TIC{tic}_P{period:.3f}",
-                        "candidate_id": label or f"TIC {tic} ({period:.3f} d)",
-                        "period_d": period,
-                        "period_err_d": float(p_err_val) if p_err_val else None,
-                        "t0_btjd": btjd,
-                        "t0_bjd_tdb": bjd_tdb,
-                        "t0_err_d": float(t0_err_val) if t0_err_val else None,
-                        "depth_ppm": float(depth_str) if depth_str else None,
-                        "duration_h": float(dur_str) if dur_str else None,
-                        "tier": tier.upper(),
-                        "status": status,
-                        "ra_deg": float(ra_str) if ra_str else None,
-                        "dec_deg": float(dec_str) if dec_str else None,
-                        "raw": dict(r),
-                    }
-                )
-            except (ValueError, TypeError):
-                continue
-        return rows
+        """Rows of one eumemic candidate table (rejected rows dropped; see parse_table)."""
+        return parse_table(csv_content)[0]
 
     async def ingest_candidates(
         self,
@@ -163,6 +215,11 @@ class EumemicIngest:
                 )
                 self.session.add(target)
                 await self.session.flush()
+
+            if r.get("legacy_key") and r["legacy_key"] != r["source_key"]:
+                await self._adopt_legacy_key(r["legacy_key"], r["source_key"])
+            if r["tier"] not in KNOWN_TIERS:
+                self.unknown_tiers[r["tier"]] = self.unknown_tiers.get(r["tier"], 0) + 1
 
             # Signal reconciliation
             signals_stmt = select(Signal).where(Signal.target_id == target.id)
@@ -233,8 +290,20 @@ class EumemicIngest:
                 epoch_err_d=r["t0_err_d"],
                 duration_h=r["duration_h"],
                 depth_ppm=r["depth_ppm"],
-                # The tier comes from tiers_earlier_candidates.csv for earlier releases
-                raw_payload={**r["raw"], "tier": r["tier"]},
+                # The tier comes from tiers_earlier_candidates.csv for earlier releases.
+                # _source: where the row is (repository, commit, file, row, line) and the
+                # SHA-256 of the row and of the file; _occurrences: every table row with this
+                # identifier when the signal is listed in more than one table.
+                raw_payload={
+                    **r["raw"],
+                    "tier": r["tier"],
+                    "_source": {
+                        "repository": EUMEMIC_REPO,
+                        "commit": commit_sha,
+                        **(r.get("provenance") or {"file": source_file}),
+                    },
+                    **({"_occurrences": r["occurrences"]} if r.get("occurrences") else {}),
+                },
                 license="CC BY 4.0",
             )
             report = await upsert_report(self.session, report)
@@ -275,9 +344,30 @@ class EumemicIngest:
         await self.session.commit()
         return count
 
+    async def _adopt_legacy_key(self, legacy_key: str, key: str) -> None:
+        """Re-key a report stored under the P_d-rounded key to eumemic's own identifier."""
+        reports = (
+            (
+                await self.session.execute(
+                    select(Report).where(
+                        Report.source_name == "eumemic/exoplanets",
+                        Report.source_key.in_((legacy_key, key)),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(reports) == 1 and reports[0].source_key == legacy_key:
+            reports[0].source_key = key
+            await self.session.flush()
+            self.adopted_keys += 1
 
-# Tiers A, B, N (crowded field) and L1 (low SNR) are eumemic's counted planet candidates.
-COUNTED_TIERS = {"A", "B", "N", "L1"}
+
+# Tiers M (several on the star), S (single), N (crowded field) and L1 (low SNR) are eumemic's
+# counted planet candidates. M and S were called A and B until 27 October 2026; the old names
+# stay counted for commits from before then.
+COUNTED_TIERS = {"M", "S", "N", "L1", "A", "B"}
 PUBLISHED_TIERS = COUNTED_TIERS  # kept for callers of the old name
 # Everything else eumemic documents but does not count: (disposition, what it means)
 DISCARDED_TIERS = {
@@ -304,6 +394,7 @@ DISCARDED_TIERS = {
         "TIC star within 15\u2033 that could produce the dip); not counted",
     ),
 }
+KNOWN_TIERS = COUNTED_TIERS | set(DISCARDED_TIERS)
 DISPOSITION_ORDER = {
     "planet_candidate": 0,
     "unclassified_transit_like_signal": 1,
@@ -342,18 +433,20 @@ def _earlier_tier(tiers: list[dict[str, str]], tic: str, period: float) -> str |
     return None
 
 
-async def fetch_eumemic_candidates(sha: str) -> list[tuple[str, list[dict[str, Any]]]]:
-    """The published candidate list at commit `sha`, as (source_file, records) pairs.
+async def fetch_eumemic_candidates(
+    sha: str,
+) -> list[tuple[str, list[dict[str, Any]], dict[str, Any]]]:
+    """The published candidate tables at commit `sha`: (source_file, records, file_meta).
 
     Every documented row, counted or not: discarded signals carry eumemic's verdict.
-    - candidates_allsky.csv: the full-sky release with its tier for every row (A, B, N, L1
+    - candidates_allsky.csv: the full-sky release with its tier for every row (M, S, N, L1
       counted; C, L, likely EB / nearby FP / false alarm, reported elsewhere not).
     - candidates.csv and candidates_<date>.csv: earlier releases, re-tiered in
       tiers_earlier_candidates.csv; rows it does not list are "untiered".
+    file_meta has the SHA-256 and size of the bytes read, the row count and rejected rows.
     """
     import httpx
 
-    parser = EumemicIngest(session=None)  # type: ignore[arg-type]
     raw_base = f"https://raw.githubusercontent.com/{EUMEMIC_REPO}/{sha}/"
     async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
         listing = await client.get(
@@ -368,60 +461,141 @@ async def fetch_eumemic_candidates(sha: str) -> list[tuple[str, list[dict[str, A
             if n.startswith("candidates") and n.endswith(".csv") and n != "candidates_allsky.csv"
         )
 
-        async def get(path: str) -> str:
+        async def get(path: str) -> tuple[str, dict[str, Any]]:
             resp = await client.get(raw_base + path)
             resp.raise_for_status()
-            return resp.text
+            body = resp.content
+            return body.decode("utf-8"), {
+                "sha256": hashlib.sha256(body).hexdigest(),
+                "bytes": len(body),
+            }
 
-        out: list[tuple[str, list[dict[str, Any]]]] = []
-        allsky_all = parser.parse_candidates_csv(await get(ALLSKY_FILE))
+        def table(path: str, text: str, meta: dict[str, Any]):
+            rows, rejected = parse_table(text, path, meta["sha256"])
+            meta.update(rows=len(rows) + len(rejected), rejected=rejected)
+            return rows
+
+        out: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
+        text, meta = await get(ALLSKY_FILE)
+        allsky_all = table(ALLSKY_FILE, text, meta)
         if not allsky_all:
             raise ValueError(f"{ALLSKY_FILE} at {sha} parsed to 0 rows")
         for r in allsky_all:
             r["tier"] = r["tier"] or "UNTIERED"
-        out.append((ALLSKY_FILE, allsky_all))
+        out.append((ALLSKY_FILE, allsky_all, meta))
 
-        tiers = list(csv.DictReader(io.StringIO((await get(EARLIER_TIERS_FILE)).strip())))
+        tiers_text, _ = await get(EARLIER_TIERS_FILE)
+        tiers = list(csv.DictReader(io.StringIO(tiers_text.strip())))
         for path in earlier_files:
+            text, meta = await get(path)
             kept = []
-            for r in parser.parse_candidates_csv(await get(path)):
+            for r in table(path, text, meta):
                 r["tier"] = _earlier_tier(tiers, r["tic"], r["period_d"]) or "UNTIERED"
                 kept.append(r)
-            out.append((path, kept))
+            out.append((path, kept, meta))
     return out
 
 
+def group_occurrences(
+    tables: list[tuple[str, list[dict[str, Any]], dict[str, Any]]],
+) -> tuple[list[tuple[str, list[dict[str, Any]]]], list[dict[str, Any]]]:
+    """One record per eumemic signal identifier, in table order, and the key collisions.
+
+    A row whose identifier was already seen with a period within eumemic's own matching
+    tolerance is the same signal listed in another table: it becomes an occurrence of the
+    first row. One with the same identifier but a different period is a different signal: it
+    is keyed by TIC and its P_d as published (eumemic: "rows are identified by TIC and P_d").
+    """
+    first: dict[str, dict[str, Any]] = {}
+    collisions: list[dict[str, Any]] = []
+    out: list[tuple[str, list[dict[str, Any]]]] = []
+    for source_file, records, _meta in tables:
+        kept = []
+        for r in records:
+            prior = first.get(r["source_key"])
+            if prior is not None:
+                rel = abs(prior["period_d"] - r["period_d"]) / prior["period_d"]
+                if rel < SAME_SIGNAL_REL_PERIOD:
+                    prior.setdefault("occurrences", [prior["provenance"]])
+                    prior["occurrences"].append({**r["provenance"], "tier": r["tier"]})
+                    continue
+                key = f"TIC{r['tic']}_P{(r['raw'].get('P_d') or '').strip()}"
+                collisions.append(
+                    {
+                        "key": r["source_key"],
+                        "rekeyed_as": key,
+                        "file": r["provenance"].get("file") or source_file,
+                        "row": r["provenance"]["row"],
+                    }
+                )
+                r = {**r, "source_key": key, "legacy_key": None}
+            first[r["source_key"]] = r
+            kept.append(r)
+        out.append((source_file, kept))
+    return out, collisions
+
+
 async def fetch_and_ingest_eumemic(session: AsyncSession) -> int:
-    """Ingests the published eumemic/exoplanets candidates, pinned to the current commit."""
+    """Ingests the published eumemic/exoplanets candidates, pinned to the current commit.
+
+    The snapshot records each table's hash, size and row count, every rejected row with its
+    position and reason, identifier collisions and re-keyed legacy reports. Tier labels our
+    mapping does not know fail the step after the rows are stored, so the job alerts.
+    """
     from exoplanet_db.ingest.common import github_head_sha
 
     sha = await github_head_sha(EUMEMIC_REPO)
+    tables = await fetch_eumemic_candidates(sha)
+    grouped, collisions = group_occurrences(tables)
     ingest = EumemicIngest(session)
     total = 0
-    seen: set[str] = set()
-    per_file: dict[str, int] = {}
-    for source_file, records in await fetch_eumemic_candidates(sha):
-        fresh = [r for r in records if r["source_key"] not in seen]
-        seen.update(r["source_key"] for r in fresh)
+    files: dict[str, dict[str, Any]] = {}
+    rejected: list[dict[str, Any]] = []
+    for (source_file, records), (_, _, meta) in zip(grouped, tables, strict=True):
         n = await ingest.ingest_candidates(
-            fresh, commit_sha=sha, source_file=source_file, record_snapshot=False
+            records, commit_sha=sha, source_file=source_file, record_snapshot=False
         )
-        per_file[source_file] = n
+        files[source_file] = {
+            "sha256": meta["sha256"],
+            "bytes": meta["bytes"],
+            "rows": meta["rows"],
+            "ingested": n,
+            "rejected": len(meta["rejected"]),
+        }
+        rejected.extend(meta["rejected"])
         total += n
     now = datetime.now(UTC)
+    clean = not rejected and not ingest.unknown_tiers
     session.add(
         PublishedSnapshot(
             source_name="eumemic/exoplanets",
             snapshot_utc=now,
             commit_sha=sha,
             record_count=total,
-            status="validated",
-            validation_metrics={"files": per_file, "license": "CC BY 4.0"},
+            status="validated" if clean else "partial",
+            validation_metrics={
+                "files": files,
+                "rejected_rows": rejected[:200],
+                "unknown_tiers": ingest.unknown_tiers,
+                "key_collisions": collisions,
+                "legacy_keys_adopted": ingest.adopted_keys,
+                "license": "CC BY 4.0",
+            },
             published_at=now,
         )
     )
     await session.commit()
-    logger.info("eumemic/exoplanets @ %s: %d documented signals", sha[:8], total)
+    logger.info(
+        "eumemic/exoplanets @ %s: %d documented signals, %d rows rejected",
+        sha[:8],
+        total,
+        len(rejected),
+    )
+    if ingest.unknown_tiers:
+        raise ValueError(
+            f"eumemic/exoplanets @ {sha[:8]}: tier labels not in the documented set "
+            f"{ingest.unknown_tiers}; update COUNTED_TIERS / DISCARDED_TIERS"
+        )
     return total
 
 
@@ -435,14 +609,15 @@ def parse_vetting_rows(csv_text: str, stem: str) -> list[dict[str, Any]]:
     for r in csv.DictReader(io.StringIO(csv_text)):
         tic = (r.get("tic") or "").strip()
         period, t0 = _num(r.get("period")), _num(r.get("t0"))
-        if not tic or not period or period <= 0 or t0 is None:
+        # A t0 that is already a full Julian date contradicts the documented BTJD column
+        if not tic or not period or period <= 0 or t0 is None or t0 >= MIN_FULL_JD:
             continue
         fails = [f.strip() for f in (r.get("fails") or "").split(";") if f.strip()]
         rows.append(
             {
                 "tic": tic,
                 "period_d": period,
-                "epoch_bjd": t0 + 2457000.0 if t0 < 2400000 else t0,  # BTJD -> BJD_TDB
+                "epoch_bjd": t0 + BJD_OFFSET,  # t0 is BTJD in the signal tables (README)
                 "duration_h": _num(r.get("duration_h")),
                 "depth_ppm": _num(r.get("depth_ppm")),
                 "fails": fails,

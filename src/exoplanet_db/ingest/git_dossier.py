@@ -37,6 +37,11 @@ class DossierValidationError(Exception):
     pass
 
 
+# Sources whose classification outranks a dossier's (plan 4619b17a: a dossier's provisional
+# assessment never downgrades a TOI or a confirmed planet)
+AUTHORITATIVE_SOURCES = ("nasa_pscomppars", "nasa_toi", "exofop_ctoi")
+
+
 HOST_PARAMETER_FIELDS = {
     "radius_Rsun": "radius_rsun",
     "mass_Msun": "mass_msun",
@@ -236,12 +241,23 @@ class GitDossierIngest:
                     )
                 )
             ).first()
-            # Our provisional assessment only classifies signals no catalogue reports;
-            # it never downgrades a TOI or a confirmed planet to "unclassified".
-            if not other_sources:
+            authoritative = (
+                await self.session.execute(
+                    select(Report.id).where(
+                        Report.signal_id == signal.id,
+                        Report.source_name.in_(AUTHORITATIVE_SOURCES),
+                    )
+                )
+            ).first()
+            # Our assessment classifies signals no NASA or ExoFOP table reports: it never
+            # downgrades a TOI or a confirmed planet to "unclassified". A community catalogue's
+            # verdict (eumemic) does not override it; that stays on its report and shows as a
+            # disposition conflict.
+            if not authoritative:
                 signal.current_disposition = signal_disposition
                 signal.source_localisation_status = source_loc
                 signal.timing_consistency_status = timing_cons
+            if not other_sources:
                 # Only dossiers describe this signal, so its headline values are theirs
                 self._set_primary(signal, dossier)
                 # and so are all of its limit lines: rebuilt, not patched, so lines from

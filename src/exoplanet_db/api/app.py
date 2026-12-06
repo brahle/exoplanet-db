@@ -238,6 +238,14 @@ class SourceReference(BaseModel):
     commit_sha: str | None = None
     retrieval_utc: datetime | None = None
     reported_disposition: str | None = None
+    tier: str | None = Field(
+        None, description="eumemic/exoplanets only: the row's tier label as published"
+    )
+    provenance: dict[str, Any] | None = Field(
+        None,
+        description="eumemic/exoplanets only: repository, commit, file, row, line, SHA-256 of "
+        "the row and of the file, and every table row with the same identifier",
+    )
     vetting: dict[str, Any] | None = Field(
         None,
         description="exoplanet-candidates dossiers only: vetting progress, warnings, "
@@ -303,6 +311,12 @@ class CandidateDetailResponse(CandidateSummary):
         "which says per quantity whether an error was reported or is unavailable (null is "
         "never zero). Conditional covariances are local Gaussian approximations, not "
         "posteriors or calibrated timing windows; see each block's limits.",
+    )
+    disposition_conflicts: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Reports whose own classification differs from current_disposition, e.g. "
+        "an eumemic/exoplanets 'likely EB' verdict on a signal our dossier keeps unclassified. "
+        "External verdicts, not adopted and not independently reproduced",
     )
     attribution: dict[str, str] = Field(default_factory=lambda: ATTRIBUTION_METADATA)
 
@@ -772,6 +786,7 @@ async def get_candidate(
         sources=[SourceReference(**src) for src in detail["sources"]],
         system=[PlanetPhysics(**p) for p in detail["system"]],
         dossiers=detail["dossiers"],
+        disposition_conflicts=detail["disposition_conflicts"],
     )
 
 
