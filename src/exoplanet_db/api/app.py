@@ -267,6 +267,12 @@ class PlanetPhysics(BaseModel):
     radius_basis: str | None = Field(
         None, description="'catalogue' (published) or 'transit_depth' (R* x sqrt(depth), undiluted)"
     )
+    stellar_parameter_scope: str | None = Field(
+        None,
+        description="Set (e.g. 'catalogue_aperture_target') when the dossier states that the "
+        "stellar values behind a transit_depth radius are catalogue values for the aperture "
+        "target, with the physical host and dilution unresolved: not a host-star estimate",
+    )
     semi_major_axis_au: float | None = None
     semi_major_axis_basis: str | None = Field(
         None, description="'kepler3_catalogue_mass' or 'kepler3_assumed_solar_mass'"
@@ -288,6 +294,15 @@ class CandidateDetailResponse(CandidateSummary):
     sources: list[SourceReference] = Field(default_factory=list)
     system: list[PlanetPhysics] = Field(
         default_factory=list, description="Every signal on the same host, ordered by period"
+    )
+    dossiers: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="For exoplanet-candidates dossiers: the declared schema_version and the "
+        "contract's own blocks unchanged (target association, signal measurements and "
+        "covariance, schema 1.3 fit shape uncertainty, host context), plus 'uncertainty', "
+        "which says per quantity whether an error was reported or is unavailable (null is "
+        "never zero). Conditional covariances are local Gaussian approximations, not "
+        "posteriors or calibrated timing windows; see each block's limits.",
     )
     attribution: dict[str, str] = Field(default_factory=lambda: ATTRIBUTION_METADATA)
 
@@ -756,6 +771,7 @@ async def get_candidate(
         primary_source=SourceReference(**primary) if primary else None,
         sources=[SourceReference(**src) for src in detail["sources"]],
         system=[PlanetPhysics(**p) for p in detail["system"]],
+        dossiers=detail["dossiers"],
     )
 
 

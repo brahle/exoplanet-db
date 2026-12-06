@@ -1,0 +1,163 @@
+{
+  "schema_version": "1.4",
+  "id": "tic-407263232-s01",
+  "version": "0.1.2",
+  "title": "TIC 407263232: unclassified 3.61293136-day diagnostic signal",
+  "target": {
+    "tic": "407263232",
+    "gaia_dr3": null,
+    "aliases": [
+      "TIC 407263232"
+    ],
+    "coordinates": {
+      "ra_deg": 238.945314718,
+      "dec_deg": -80.3269358728,
+      "frame": "ICRS",
+      "epoch": "J2000",
+      "provenance": "Saved native-TIC target identity; catalogue target is not a verified eclipsed host."
+    }
+  },
+  "signal": {
+    "period_d": {
+      "value": 3.6129313598042563,
+      "error": null
+    },
+    "epoch_btjd": {
+      "value": 1628.4799140491523,
+      "error": null
+    },
+    "epoch_bjd_tdb": 2458628.479914049,
+    "bjd_offset": 2457000,
+    "time_scale": "TDB",
+    "covariance_epoch_period_d2": null,
+    "covariance_method": "Unavailable for the selected fixed diagnostic ephemeris; no covariance inferred.",
+    "duration_h": {
+      "value": 2.5860565601657735,
+      "error": null
+    },
+    "depth_ppm": {
+      "value": 29283.41521565647,
+      "error": 81.86087713310441
+    },
+    "model": "Fixed selected LEO diagnostic ephemeris and box-window depth; separate conditional transit/trapezoid fits are retained verbatim as diagnostics.",
+    "sectors": [
+      12,
+      13,
+      39,
+      65,
+      66,
+      93
+    ],
+    "covered_events": 40,
+    "limits": [
+      "Unclassified evidence record; a complete recipe pass does not identify the eclipsing star or establish a planet.",
+      "Ephemeris uncertainty unavailable for this fixed diagnostic hypothesis; covariance is null, not zero.",
+      "Duration uncertainty unavailable for the selected fixed hypothesis; marginal errors of different LEO fits are not substituted.",
+      "Depth is the saved LEO fixed-window estimate; its error is conditional and uncalibrated.",
+      "Catalogue, association and neighbour diagnostics retain their own registered-ephemeris scope; source, clock and reliability qualification remain open."
+    ]
+  },
+  "assessment": {
+    "disposition": "unclassified_transit_like_signal",
+    "source_localisation": {
+      "status": "unresolved",
+      "reason": "LEO pixel-test pass is not calibrated host attribution; A/B associations and shared pixels remain relevant.",
+      "evidence": [
+        "evidence/leo.json",
+        "evidence/stage-a.json",
+        "evidence/catalogues.json"
+      ]
+    },
+    "timing_consistency": {
+      "status": "unresolved",
+      "reason": "Fixed ephemeris diagnostic, with unavailable covariance and unqualified independent clocks.",
+      "evidence": [
+        "evidence/scopes.json"
+      ]
+    }
+  },
+  "novelty": {
+    "status": "unresolved",
+    "checked_utc": "2026-10-18T21:35:22.432267Z",
+    "evidence": [
+      "evidence/catalogues.json",
+      "NOVELTY.md",
+      "evidence/release-catalogue-check.json"
+    ],
+    "limits": [
+      "Catalogue association is distinct from source attribution and discovery priority.",
+      "Saved roster coverage and epoch limitations are explicit; no exhaustive literature or proper-motion reconciliation claimed."
+    ]
+  },
+  "provenance": {
+    "analysis_date": "2026-10-18",
+    "source_revisions": {
+      "leo_checkout": "1dec908915bcb32982be3c63fe7eb3c174c68edf"
+    },
+    "runs": {
+      "leo": "20261018T204821Z-vet-disposition-phase0-leo-a0f9c8",
+      "final_packet": "20261018T211725Z-vet-disposition-h-final-packet-6fed99"
+    },
+    "input_lock": "inputs.json"
+  },
+  "reproducibility": {
+    "level": "evidence_inspection",
+    "command": "uv sync --frozen && uv run python scripts/catalogue.py check",
+    "limits": [
+      "Inspect saved diagnostics and exact image bytes; no fresh numerical rerun.",
+      "Raw FITS, prepared arrays and full upstream execution environment are external."
+    ],
+    "requirements_for_numerical_release": [
+      "Provide exact input bytes, actual deployed analysis source and frozen environment, then verify a clean public-input numerical rerun."
+    ]
+  },
+  "publication": {
+    "state": "published",
+    "first_public_utc": "2026-10-18T21:40:41Z",
+    "release_url": "https://github.com/brahle/exoplanet-candidates/releases/tag/phase4-scaled-b008-v0.1.0",
+    "doi": null,
+    "authors": [
+      "Bruno Rahle"
+    ],
+    "disclosure_url": "https://github.com/brahle/exoplanet-candidates/tree/4e6636dab6d178a1108deb7a2dbafb7a048652fe/candidates/tic-407263232-s01"
+  },
+  "evidence": [
+    "NOVELTY.md",
+    "README.md",
+    "REPRODUCIBILITY.md",
+    "analysis-settings.json",
+    "evidence/catalogues.json",
+    "evidence/figure-manifest.json",
+    "evidence/figures/folded.png",
+    "evidence/figures/odd-even.png",
+    "evidence/figures/secondary.png",
+    "evidence/figures/sectors.png",
+    "evidence/leo.json",
+    "evidence/native-qlp-snr.json",
+    "evidence/release-catalogue-check.json",
+    "evidence/scopes.json",
+    "evidence/source-provenance.json",
+    "evidence/stage-a.json",
+    "evidence/vetting-findings.json",
+    "inputs.json",
+    "vetting.json",
+    "publication-receipt.json"
+  ],
+  "history": [
+    {
+      "date": "2026-10-18",
+      "version": "0.1.0",
+      "change": "Initial final-LEO evidence-inspection record; unclassified, with all saved source warnings retained."
+    },
+    {
+      "date": "2026-10-18",
+      "version": "0.1.1",
+      "change": "Record observed public Git disclosure; scientific evidence unchanged."
+    },
+    {
+      "date": "2026-10-18",
+      "version": "0.1.2",
+      "change": "Record immutable batch release receipt; scientific evidence unchanged."
+    }
+  ]
+}

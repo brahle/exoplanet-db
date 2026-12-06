@@ -11,7 +11,11 @@ AI agent-friendly, lightweight exoplanet database and public portal with first-c
   - NASA Exoplanet Archive TAP (`ps` individual references as Reports, `pscomppars` composite view, `toi`).
   - ExoFOP TOIs & Community TOIs (CTOIs).
   - Curated community discoveries (`eumemic/exoplanets` CC BY 4.0).
-  - Versioned Git candidate dossiers (`brahle/exoplanet-candidates`).
+  - Versioned Git candidate dossiers (`brahle/exoplanet-candidates`). Each `candidate.json` is validated
+    against the contract its `schema_version` names (1.0-1.4, copied unchanged with their hashes from
+    the commit in `src/exoplanet_db/schemas/candidate_contracts/SOURCE.json`); unknown versions are
+    rejected. `get_candidate_dossier` and `/v1/candidates/{id}` return each dossier's association, host
+    context, covariance and schema 1.3 shape uncertainty as published.
   - Eclipsing-binary and variable-star reference catalogues via VizieR (TESS EBs, TESS Ten Thousand EBs, Gaia DR3 eclipsing binaries, AAVSO VSX), used for contamination checks in `check_novelty`; each load records its VizieR requests and response hashes (`/v1/snapshots/{id}`).
 - **Coherent Ephemeris & Priority Scheduling**: Predicts topocentric transit ingress/egress in UTC via Astropy barycentric corrections ($\pm 8.3\text{ min}$) and propagates timing uncertainty using full covariance matrices $\sigma_T(N)^2 = \sigma_{T_0}^2 + N^2 \sigma_P^2 + 2N \cdot \text{cov}(T_0, P)$. Strictly rejects composite parameter mixtures.
 - **Homelab Production Ready**: Deployed on `marica` via MicroK8s, CloudNativePG (CNPG) PostgreSQL, Vault secrets, MinIO evidence storage, Traefik rate limiting, and ArgoCD GitOps.
