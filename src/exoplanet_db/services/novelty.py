@@ -120,14 +120,15 @@ def evidence(
 ) -> dict[str, Any]:
     """status: near_matches_found (a catalogued signal), else variable_star_match (an
     eclipsing binary / variable at the period, or an eclipsing binary on the same star),
-    else no_match_in_checked_sources."""
+    else no_match_in_checked_sources. Binaries listed without a catalogue period
+    (eclipsing_period_unknown) are shown but do not set the status."""
     near = near_matches(items, period_d, period_tolerance_percent, harmonic_tolerance_percent)
     variable_matches = variable_matches or []
     status = (
         "near_matches_found"
         if near
         else "variable_star_match"
-        if variable_matches
+        if any(variables.is_match(m) for m in variable_matches)
         else "no_match_in_checked_sources"
     )
     return {

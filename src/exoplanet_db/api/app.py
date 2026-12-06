@@ -812,6 +812,27 @@ async def list_snapshots(
     ]
 
 
+@app.get("/v1/snapshots/{snapshot_id}", tags=["Catalog"])
+async def get_snapshot(snapshot_id: str, session: AsyncSession = Depends(get_session)):
+    """One ingest run with its full provenance (for the variable catalogues: the VizieR
+    table and version, citation, licence URI, and every request with its response hash)."""
+    from exoplanet_db.models import PublishedSnapshot
+
+    snap = await session.get(PublishedSnapshot, snapshot_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="snapshot not found")
+    return {
+        "id": snap.id,
+        "source_name": snap.source_name,
+        "snapshot_utc": snap.snapshot_utc.isoformat(),
+        "commit_sha": snap.commit_sha,
+        "record_count": snap.record_count,
+        "status": snap.status,
+        "published_at": snap.published_at.isoformat(),
+        "validation_metrics": snap.validation_metrics or {},
+    }
+
+
 @app.get("/v1/observations/queue", response_model=ObservationQueueResponse, tags=["Observations"])
 async def get_observation_queue(
     lat: float = Query(..., ge=-90.0, le=90.0, description="Observer geodetic latitude in degrees"),

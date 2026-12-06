@@ -40,6 +40,7 @@ VARIABLE_MATCH_CODES = {
     "variable_period_match": "P",
     "variable_harmonic": "H",
     "same_star_eclipsing_binary": "S",
+    "eclipsing_period_unknown": "U",
 }
 VARIABLE_CATALOGUE_CODES = {"tess_eb": "teb", "gaia_dr3_eb": "geb", "vsx": "vsx"}
 
