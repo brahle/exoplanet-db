@@ -339,6 +339,14 @@ async def resolve_targets(identifiers: list[str], format: Format = "compact") ->
     return result
 
 
+def _source_view(src: dict[str, Any]) -> dict[str, Any]:
+    out = {k: src.get(k) for k in ("source_name", "source_key", "url", "reported_disposition")}
+    for k in ("tier", "provenance"):
+        if src.get(k):
+            out[k] = src[k]
+    return out
+
+
 @tool("get_candidate_dossier")
 async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
     """
@@ -352,6 +360,10 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
     host context (catalogue aperture target; physical host and dilution unresolved).
     "uncertainty" says per quantity whether an error is reported or unavailable; null is never
     zero, and conditional covariances are not posteriors or calibrated timing windows.
+    assessment.disposition_conflicts lists reports that classify the signal differently (e.g.
+    an eumemic/exoplanets "likely EB" on a signal our dossier keeps unclassified): external
+    verdicts, kept and shown but not adopted. eumemic sources carry their tier as published
+    and provenance (commit, file, row, line, row and file SHA-256).
     """
     if AsyncSessionLocal is not None:
         async with AsyncSessionLocal() as session:
@@ -401,14 +413,9 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
                     "timing_consistency": signal.timing_consistency_status,
                     "limits": signal.scientific_limits,
                     "variable_matches": signal.variable_matches or [],
+                    "disposition_conflicts": detail["disposition_conflicts"],
                 },
-                "sources": [
-                    {
-                        k: src[k]
-                        for k in ("source_name", "source_key", "url", "reported_disposition")
-                    }
-                    for src in detail["sources"]
-                ],
+                "sources": [_source_view(src) for src in detail["sources"]],
                 "vetting": next(
                     (s["vetting"] for s in detail["sources"] if s.get("vetting")), None
                 ),
@@ -476,11 +483,9 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
             "timing_consistency": c.get("timing_consistency_status"),
             "limits": c.get("scientific_limits", []),
             "variable_matches": c.get("variable_matches", []),
+            "disposition_conflicts": c.get("disposition_conflicts", []),
         },
-        "sources": [
-            {k: src.get(k) for k in ("source_name", "source_key", "url", "reported_disposition")}
-            for src in c.get("sources", [])
-        ],
+        "sources": [_source_view(src) for src in c.get("sources", [])],
         "vetting": next((s["vetting"] for s in c.get("sources", []) if s.get("vetting")), None),
         "dossiers": c.get("dossiers", []),
         "harmonic_links": [],
