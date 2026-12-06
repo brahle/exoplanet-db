@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from exoplanet_db.ingest import vizier
 from exoplanet_db.models import PublishedSnapshot, VariableStar
-from exoplanet_db.services.variables import binary_class
+from exoplanet_db.services.variables import TERMS, binary_class
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,16 @@ REFRESH_DAYS = 30
 # Bump when a load stores something new, so the next nightly run reloads every catalogue.
 # 2: VSX flags, epoch scale, period-less eclipsing entries, per-request receipts.
 LOADER_VERSION = 2
+# Per-catalogue overrides, to reload one catalogue without the others (VSX alone is ~5M
+# rows). gaia_dr3_eb reads TimeRef and PhaseE1 since v0.1.39; its rows fill in at its next
+# load (the monthly refresh, or sooner by listing it here as 3).
+LOADER_VERSIONS: dict[str, int] = {}
+
+
+def loader_version(catalogue: str) -> int:
+    return LOADER_VERSIONS.get(catalogue, LOADER_VERSION)
+
+
 BAND_DEG = 5.0
 COLUMNS = (
     "catalogue",
@@ -113,23 +123,59 @@ def _tess_eb(r: dict[str, str]) -> tuple | None:
     )
 
 
-def _gaia_eb(r: dict[str, str]) -> tuple | None:
-    freq = _f(r.get("Freq"))
-    if not freq or freq <= 0:
+# Gaia DR3 times are barycentric JD in TCB, published as JD - 2455197.5 (reference_time).
+GAIA_TIME_ZERO_JD = 2455197.5
+# TCB -> TDB, IAU 2006 Resolution B3: TDB = TCB - L_B (JD_TCB - T0) 86400 s + TDB0. Linear and
+# exact by definition; it agrees with astropy's Time(..., scale="tcb").tdb to the ~40 us a
+# single float64 JD resolves.
+_L_B = 1.550519768e-8
+_T0_JD = 2443144.5003725
+_TDB0_S = -6.55e-5
+INT64_MAX = 2**63 - 1
+
+
+def tcb_to_tdb(jd_tcb: float) -> float:
+    return jd_tcb - _L_B * (jd_tcb - _T0_JD) + _TDB0_S / 86400.0
+
+
+def _gaia_source_id(value: str | None) -> str | None:
+    """Gaia DR3 source_id as its exact decimal string (a signed 64-bit integer in the
+    archive, always positive); anything else is not a Gaia identifier."""
+    v = (value or "").strip()
+    if not v.isdigit() or not v.isascii() or int(v) > INT64_MAX or int(v) == 0:
         return None
+    return v.lstrip("0")
+
+
+def _gaia_eb(r: dict[str, str]) -> tuple | None:
+    """One I/358/veb row. Period = 1/Freq (the geometric model's frequency, d^-1). The
+    epoch is the primary eclipse, the model's deepest point: reference_time (TimeRef) +
+    derived_primary_ecl_phase (PhaseE1) / Freq, both phases being relative to TimeRef. It is
+    kept as published-derived in epoch_jd (BJD_TCB) and converted to BJD_TDB in epoch_bjd.
+    Models without a Gaussian have no PhaseE1, hence no epoch."""
+    freq, source = _f(r.get("Freq")), _gaia_source_id(r.get("Source"))
+    if not freq or freq <= 0 or source is None:
+        return None
+    period = 1.0 / freq
+    if not math.isfinite(period):  # a subnormal frequency
+        return None
+    t_ref, phase = _f(r.get("TimeRef")), _f(r.get("PhaseE1"))
+    jd_tcb = GAIA_TIME_ZERO_JD + t_ref + phase / freq if None not in (t_ref, phase) else None
+    if jd_tcb is not None and not math.isfinite(jd_tcb):
+        jd_tcb = None
     return (
         "gaia_dr3_eb",
-        r["Source"].strip(),
-        f"Gaia DR3 {r['Source'].strip()}",
+        source,
+        f"Gaia DR3 {source}",
         _f(r["RA_ICRS"]),
         _f(r["DE_ICRS"]),
-        1.0 / freq,  # orbital frequency of the two-Gaussian model
+        period,
         "EB",
         _f(r.get("magModRef")),
         "G",
-        None,  # TimeRef is on Gaia's own time scale; not converted
-        None,
-        None,
+        tcb_to_tdb(jd_tcb) if jd_tcb is not None else None,
+        jd_tcb,
+        "BJD_TCB" if jd_tcb is not None else None,
         None,
         None,
         None,
@@ -237,10 +283,17 @@ SPECS: dict[str, tuple[str, tuple[str, ...], str, bool, tuple[Pass, ...]]] = {
     ),
     "gaia_dr3_eb": (
         "I/358/veb",
-        ("Source", "RA_ICRS", "DE_ICRS", "Freq", "magModRef"),
+        ("Source", "RA_ICRS", "DE_ICRS", "Freq", "magModRef", "TimeRef", "PhaseE1"),
         "DE_ICRS",
         True,
-        (Pass({}, _gaia_eb, "every entry with Freq > 0 (period = 1/Freq)"),),
+        (
+            Pass(
+                {},
+                _gaia_eb,
+                "every entry with Freq > 0 (period = 1/Freq; epoch = primary eclipse, "
+                "TimeRef + PhaseE1/Freq)",
+            ),
+        ),
     ),
     # Only the two published, vetted tables: the unvetted neural-network detections are
     # not part of the catalogue proper and never get an EB label here.
@@ -476,7 +529,7 @@ def provenance(
     title = facts.get("table_title") or ""
     version = title.split("Version", 1)[1].split("(")[0].strip(" ,") if "Version" in title else None
     return {
-        "loader_version": LOADER_VERSION,
+        "loader_version": loader_version(catalogue),
         "vizier_table": table,
         "columns": list(cols),
         "protocol": "ASU-TSV (TAPVizieR offline since 2026-11)",
@@ -484,6 +537,7 @@ def provenance(
         "passes": rows_by_pass,
         "catalogue_version": version,
         "citation": CITATIONS[catalogue],
+        **TERMS.get(catalogue, {}),
         **facts,
         "requests": [{k: r.get(k) for k in _REQUEST_FACTS} for r in receipts],
     }
@@ -507,9 +561,9 @@ async def refresh_catalogues(session: AsyncSession, force: bool = False) -> dict
             last = snap.snapshot_utc if snap else None
             if last is not None and last.tzinfo is None:
                 last = last.replace(tzinfo=UTC)
-            current = (
-                snap and (snap.validation_metrics or {}).get("loader_version") == LOADER_VERSION
-            )
+            current = snap and (snap.validation_metrics or {}).get(
+                "loader_version"
+            ) == loader_version(catalogue)
             present = (
                 await session.execute(
                     select(VariableStar.id).where(VariableStar.catalogue == catalogue).limit(1)

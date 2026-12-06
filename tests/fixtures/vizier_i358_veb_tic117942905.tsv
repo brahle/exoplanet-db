@@ -1,0 +1,43 @@
+#
+#   VizieR Astronomical Server vizier.cfa.harvard.edu
+#    Date: 2026-12-06T09:53:06 [V7.6.1]
+#   In case of problem, please report to:	cds-question@unistra.fr
+#
+#
+#Coosys	J2000:	eq_FK5 J2000
+#INFO	service_protocol=ASU	  IVOID of the protocol through which the data was retrieved
+#INFO	request_date=2026-12-06T09:53:06	  Query execution date
+#INFO	request=https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=I/358/veb&-out=Source,RA_ICRS,DE_ICRS,Freq,magModRef,TimeRef,PhaseE1&-out.max=unlimited&DE_ICRS=%3E%3D-19.6%26%3C-19.55&RA_ICRS=%3E%3D128.35%26%3C128.45	  Full request URL
+#INFO	contact=cds-question@unistra.fr	  Email or URL to contact publisher
+#INFO	server_software=VizieR/7.6.1	  Software version
+#INFO	publisher=CDS	  Data centre that produced the VOTable
+
+#RESOURCE=yCat_1358
+#Name: I/358
+#Title: Gaia DR3 Part 4. Variability (Gaia Collaboration, 2022)
+#INFO	ivoid=ivo://cds.vizier/i/358	    IVOID of underlying data collection
+#INFO	data_ivoid=ivo://cds.vizier/i/358	    IVOID of underlying data collection
+#INFO	creator=Gaia collaboration	    First author or institution
+#INFO	cites=bibcode:2022yCat.1358....0G	    Bibcode of the dataset
+#INFO	journal=yCat	    Journal name
+#INFO	original_date=2022	    Year of the article publication
+#INFO	reference_url=https://cdsarc.cds.unistra.fr/viz-bin/cat/I/358	    Dataset landing page
+#INFO	citation=doi:10.26093/cds/vizier.1358	    Dataset identifier that can be used for citation
+#INFO	publication_date=2023-12-19	    Date of first publication in the data centre
+#INFO	rights_uri=https://cds.unistra.fr/vizier-org/licences_vizier.html	    Licence URI
+#Coosys	H_2016.000:	ICRS
+#Table	I_358_veb:
+#Name: I/358/veb
+#Title: Properties of the eclipsing binaries resulting from the variability analysis (vari_eclipsing_binary)
+#Column	Source	(I19)	Unique source identifier (source_id)	[ucd=meta.id;meta.main]
+#Column	RA_ICRS	(F15.11)	Right ascension (ICRS) at Ep=2016.0 (ra)	[ucd=pos.eq.ra;meta.main]
+#Column	DE_ICRS	(F15.11)	Declination (ICRS) at Ep=2016.0 (dec)	[ucd=pos.eq.dec;meta.main]
+#Column	Freq	(F22.19)	Frequency of geometric model of the eclipsing binary light curve (frequency)	[ucd=src.orbital]
+#Column	magModRef	(F10.7)	Magnitude reference level of geometric model (geom_model_reference_level)	[ucd=stat.error]
+#Column	TimeRef	(F18.13)	Reference time used for the geometric model fit, JD-2455197.5 (reference_time)	[ucd=stat.error]
+#Column	PhaseE1	(D13.6)	? Primary eclipse: phase at geometrically deepest point (derived_primary_ecl_phase)	[ucd=stat.error]
+Source	RA_ICRS	DE_ICRS	Freq	magModRef	TimeRef	PhaseE1
+ 	deg	deg	d-1	mag	d	
+-------------------	---------------	---------------	----------------------	----------	------------------	-------------
+5706839117689149824	128.39606828508	-19.57298761248	 1.1716718218262192064	17.0568770	2302.2326151607163	 3.928170e-01
+
