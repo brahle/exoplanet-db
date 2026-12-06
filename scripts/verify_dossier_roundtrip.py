@@ -54,8 +54,11 @@ def expected_vs_actual(src: dict, out: dict) -> list[str]:
         check(f"signal.{key}", s.get(key), ctx["signal"].get(key))
     for name in ("period_d", "epoch_btjd", "duration_h", "depth_ppm"):
         check(f"signal.{name}", s[name], ctx["signal"][name])
-    check("catalogue_association", src["target"].get("catalogue_association"),
-          ctx["target"]["catalogue_association"])
+    check(
+        "catalogue_association",
+        src["target"].get("catalogue_association"),
+        ctx["target"]["catalogue_association"],
+    )
     check("host", src.get("host"), ctx["host"])
     check("fit", src.get("fit"), ctx["fit"])
     for name in ("period_d", "epoch_btjd", "duration_h", "depth_ppm"):
