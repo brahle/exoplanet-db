@@ -42,7 +42,12 @@ VARIABLE_MATCH_CODES = {
     "same_star_eclipsing_binary": "S",
     "eclipsing_period_unknown": "U",
 }
-VARIABLE_CATALOGUE_CODES = {"tess_eb": "teb", "gaia_dr3_eb": "geb", "vsx": "vsx"}
+VARIABLE_CATALOGUE_CODES = {
+    "tess_eb": "teb",
+    "gaia_dr3_eb": "geb",
+    "vsx": "vsx",
+    "tess_ten_thousand": "t10k",
+}
 
 
 class Legend:

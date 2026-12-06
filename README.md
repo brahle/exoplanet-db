@@ -12,7 +12,7 @@ AI agent-friendly, lightweight exoplanet database and public portal with first-c
   - ExoFOP TOIs & Community TOIs (CTOIs).
   - Curated community discoveries (`eumemic/exoplanets` CC BY 4.0).
   - Versioned Git candidate dossiers (`brahle/exoplanet-candidates`).
-  - Eclipsing-binary and variable-star reference catalogues via VizieR (TESS EBs, Gaia DR3 eclipsing binaries, AAVSO VSX), used for contamination checks in `check_novelty`; each load records its VizieR requests and response hashes (`/v1/snapshots/{id}`).
+  - Eclipsing-binary and variable-star reference catalogues via VizieR (TESS EBs, TESS Ten Thousand EBs, Gaia DR3 eclipsing binaries, AAVSO VSX), used for contamination checks in `check_novelty`; each load records its VizieR requests and response hashes (`/v1/snapshots/{id}`).
 - **Coherent Ephemeris & Priority Scheduling**: Predicts topocentric transit ingress/egress in UTC via Astropy barycentric corrections ($\pm 8.3\text{ min}$) and propagates timing uncertainty using full covariance matrices $\sigma_T(N)^2 = \sigma_{T_0}^2 + N^2 \sigma_P^2 + 2N \cdot \text{cov}(T_0, P)$. Strictly rejects composite parameter mixtures.
 - **Homelab Production Ready**: Deployed on `marica` via MicroK8s, CloudNativePG (CNPG) PostgreSQL, Vault secrets, MinIO evidence storage, Traefik rate limiting, and ArgoCD GitOps.
 
@@ -28,4 +28,4 @@ uv run pytest tests/unit/
 - Project code: [MIT License](LICENSE).
 - NASA Exoplanet Archive data: Courtesy of NASA Exoplanet Archive / Caltech-IPAC.
 - Community catalogue data from `eumemic/exoplanets`: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-- Variable-star catalogues: this research has made use of the VizieR catalogue access tool, CDS, Strasbourg, France, and of the International Variable Star Index (VSX) database, operated at AAVSO, Cambridge, Massachusetts, USA (Watson et al. 2006). Gaia DR3 eclipsing binaries: Mowlavi et al. 2023. TESS EBs: Prša et al. 2022.
+- Variable-star catalogues: this research has made use of the VizieR catalogue access tool, CDS, Strasbourg, France, and of the International Variable Star Index (VSX) database, operated at AAVSO, Cambridge, Massachusetts, USA (Watson et al. 2006). Gaia DR3 eclipsing binaries: Mowlavi et al. 2023. TESS EBs: Prša et al. 2022. TESS Ten Thousand EBs: Kostov et al. 2025.

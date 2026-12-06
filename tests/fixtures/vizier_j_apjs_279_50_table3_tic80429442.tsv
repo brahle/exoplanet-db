@@ -1,0 +1,41 @@
+#
+#   VizieR Astronomical Server vizier.cfa.harvard.edu
+#    Date: 2026-12-06T03:28:55 [V7.6.1]
+#   In case of problem, please report to:	cds-question@unistra.fr
+#
+#
+#Coosys	J2000:	eq_FK5 J2000
+#INFO	service_protocol=ASU	  IVOID of the protocol through which the data was retrieved
+#INFO	request_date=2026-12-06T03:28:55	  Query execution date
+#INFO	request=https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=J/ApJS/279/50/table3&-out=TIC,RAJ2000,DEJ2000,Tmag,Per,T0-pri&-out.max=unlimited&TIC=80429442	  Full request URL
+#INFO	contact=cds-question@unistra.fr	  Email or URL to contact publisher
+#INFO	server_software=VizieR/7.6.1	  Software version
+#INFO	publisher=CDS	  Data centre that produced the VOTable
+
+#RESOURCE=yCat_22790050
+#Name: J/ApJS/279/50
+#Title: TESS Ten Thousand Catalog: Eclipsing Binaries (Kostov+, 2025)
+#INFO	ivoid=ivo://cds.vizier/j/apjs/279/50	    IVOID of underlying data collection
+#INFO	data_ivoid=ivo://cds.vizier/j/apjs/279/50	    IVOID of underlying data collection
+#INFO	creator=Kostov V.B.	    First author or institution
+#INFO	cites=bibcode:2025ApJS..279...50K	    Article or Data origin sources
+#INFO	journal=ApJS	    Journal name
+#INFO	original_date=2025	    Year of the article publication
+#INFO	reference_url=https://cdsarc.cds.unistra.fr/viz-bin/cat/J/ApJS/279/50	    Dataset landing page
+#INFO	citation=doi:10.26093/cds/vizier/bb-8q-1j	    Dataset identifier that can be used for citation
+#INFO	publication_date=2026-09-14	    Date of first publication in the data centre
+#INFO	rights_uri=https://cds.unistra.fr/vizier-org/licences_vizier.html	    Licence URI
+#Table	J_ApJS_279_50_table3:
+#Name: J/ApJS/279/50/table3
+#Title: Parameters of the 7936 new eclipsing binary stars (EBs)
+#Column	TIC	(I10)	[8636/1976115514] TESS Input catalog	[ucd=meta.id;meta.main]
+#Column	RAJ2000	(F12.8)	Right Ascension, decimal degrees (J2000)	[ucd=pos.eq.ra;meta.main]
+#Column	DEJ2000	(F12.8)	[-89/89] Declination, decimal degrees (J2000)	[ucd=pos.eq.dec;meta.main]
+#Column	Tmag	(F6.3)	[6.63/15] TESS magnitude	[ucd=phot.mag;em.opt]
+#Column	Per	(F9.6)	[0.64/39.8] Period	[ucd=time.period]
+#Column	T0-pri	(F9.4)	[1325.4/3687.9] T0, Minimum brightness, Primary, BJD-2457000	[ucd=time.epoch]
+TIC	RAJ2000	DEJ2000	Tmag	Per	T0-pri
+ 	deg	deg	mag	d	d
+----------	------------	------------	------	---------	---------
+  80429442	011.05161359	-47.30113557	11.690	11.244602	1365.1746
+

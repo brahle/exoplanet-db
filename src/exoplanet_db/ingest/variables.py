@@ -21,7 +21,7 @@ import logging
 import math
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 from sqlalchemy import delete, insert, select
@@ -54,8 +54,11 @@ COLUMNS = (
     "var_flag",
     "period_limit_flag",
     "period_uncertainty_flag",
+    "source_table",
 )
 CITATIONS = {
+    "tess_ten_thousand": "Kostov V.B. et al. 2025, ApJS 279, 50 (2025ApJS..279...50K), "
+    "doi:10.3847/1538-4365/ade2d8",
     "tess_eb": "Prša A. et al. 2022, ApJS 258, 16 (2022ApJS..258...16P)",
     "gaia_dr3_eb": "Mowlavi N. et al. 2023, A&A 674, A16 (2023A&A...674A..16M)",
     "vsx": "Watson C.L., Henden A.A., Price A. 2006, SASS 25, 47 (2006SASS...25...47W); "
@@ -106,6 +109,7 @@ def _tess_eb(r: dict[str, str]) -> tuple | None:
         None,
         None,
         None,
+        None,
     )
 
 
@@ -124,6 +128,7 @@ def _gaia_eb(r: dict[str, str]) -> tuple | None:
         _f(r.get("magModRef")),
         "G",
         None,  # TimeRef is on Gaia's own time scale; not converted
+        None,
         None,
         None,
         None,
@@ -150,6 +155,7 @@ def _vsx_row(r: dict[str, str], period: float | None) -> tuple:
         _i(r.get("V")),
         _s(r.get("l_Period"), 2),
         _s(r.get("u_Period"), 2),
+        None,
     )
 
 
@@ -170,24 +176,97 @@ def _vsx_no_period(r: dict[str, str]) -> tuple | None:
     return _vsx_row(r, None)
 
 
+class Pass(NamedTuple):
+    """One read of a catalogue: server-side filters, row parser, and what it selects. The
+    filters drop rows the parser would discard anyway (VSX: half its rows have no period);
+    passes never overlap. A pass can read its own table (with its own columns), and
+    expected_rows makes a load fail unless exactly that many rows were kept (a fixed
+    published table: anything else is truncation or a changed release)."""
+
+    filters: dict[str, str]
+    parse: Any
+    selection: str
+    table: str | None = None
+    columns: tuple[str, ...] | None = None
+    expected_rows: int | None = None
+
+
+def _t10k(r: dict[str, str], table: str, period_col: str, epoch_col: str) -> tuple | None:
+    """TESS Ten Thousand (Kostov et al. 2025): epochs are published as BJD - 2457000."""
+    period, t0 = _f(r.get(period_col)), _f(r.get(epoch_col))
+    if not period or period <= 0:
+        return None
+    tic = r["TIC"].strip().lstrip("0") or "0"
+    jd = t0 + 2457000.0 if t0 is not None else None
+    return (
+        "tess_ten_thousand",
+        tic,
+        f"TIC {tic}",
+        _f(r["RAJ2000"]),
+        _f(r["DEJ2000"]),
+        period,
+        "EB",
+        _f(r.get("Tmag")),
+        "T" if r.get("Tmag") else None,
+        None,  # time scale stated as BJD only; kept in epoch_jd, not relabelled BJD_TDB
+        jd,
+        "BJD" if jd is not None else None,
+        None,
+        None,
+        None,
+        table,
+    )
+
+
+def _t10k_new(r: dict[str, str]) -> tuple | None:
+    return _t10k(r, "table3", "Per", "T0-pri")
+
+
+def _t10k_known(r: dict[str, str]) -> tuple | None:
+    return _t10k(r, "table4", "Per-TESS", "T0-TESS")
+
+
 # catalogue -> (VizieR table, columns, declination column, banded, passes)
-# Each pass is (server-side filters, row parser, what it selects). The filters drop rows the
-# parser would discard anyway (VSX: half its rows have no period); passes never overlap.
-Pass = tuple[dict[str, str], Any, str]
 SPECS: dict[str, tuple[str, tuple[str, ...], str, bool, tuple[Pass, ...]]] = {
     "tess_eb": (
         "J/ApJS/258/16/tess-ebs",
         ("TIC", "RAJ2000", "DEJ2000", "Tmag", "BJD0", "Per"),
         "DEJ2000",
         False,
-        (({}, _tess_eb, "every entry with Per > 0"),),
+        (Pass({}, _tess_eb, "every entry with Per > 0"),),
     ),
     "gaia_dr3_eb": (
         "I/358/veb",
         ("Source", "RA_ICRS", "DE_ICRS", "Freq", "magModRef"),
         "DE_ICRS",
         True,
-        (({}, _gaia_eb, "every entry with Freq > 0 (period = 1/Freq)"),),
+        (Pass({}, _gaia_eb, "every entry with Freq > 0 (period = 1/Freq)"),),
+    ),
+    # Only the two published, vetted tables: the unvetted neural-network detections are
+    # not part of the catalogue proper and never get an EB label here.
+    "tess_ten_thousand": (
+        "J/ApJS/279/50",
+        (),
+        "DEJ2000",
+        False,
+        (
+            Pass(
+                {},
+                _t10k_new,
+                "table3: the 7936 newly reported EBs",
+                "J/ApJS/279/50/table3",
+                ("TIC", "RAJ2000", "DEJ2000", "Tmag", "Per", "T0-pri"),
+                7936,
+            ),
+            Pass(
+                {},
+                _t10k_known,
+                "table4: the 2065 previously known EBs (TESS period)",
+                "J/ApJS/279/50/table4",
+                ("TIC", "RAJ2000", "DEJ2000", "Per-TESS", "T0-TESS"),
+                2065,
+            ),
+        ),
     ),
     "vsx": (
         "B/vsx/vsx",
@@ -208,8 +287,8 @@ SPECS: dict[str, tuple[str, tuple[str, ...], str, bool, tuple[Pass, ...]]] = {
         "DEJ2000",
         True,
         (
-            ({"Period": ">0"}, _vsx, "every entry with Period > 0"),
-            (
+            Pass({"Period": ">0"}, _vsx, "every entry with Period > 0"),
+            Pass(
                 {"Type": "E*", "Period": "NULL"},
                 _vsx_no_period,
                 "entries with no period whose type is eclipsing (E, EA, EB, EW), "
@@ -320,16 +399,22 @@ async def load_catalogue(
     total, receipts, rows_by_pass = 0, [], []
     try:
         await session.execute(delete(VariableStar).where(VariableStar.catalogue == catalogue))
-        for filters, parse, selects in passes:
-            loaded = 0
+        for p in passes:
+            p_table, p_cols, loaded = p.table or table, p.columns or cols, 0
             for band in _bands(banded):
-                constraints = {**filters, **_band_filter(dec_col, band)}
+                constraints = {**p.filters, **_band_filter(dec_col, band)}
                 receipt: dict[str, Any] = {}
                 loaded += await _load_band(
-                    session, client, table, cols, constraints, parse, receipt=receipt
+                    session, client, p_table, p_cols, constraints, p.parse, receipt=receipt
                 )
-                receipts.append(receipt)
-            rows_by_pass.append({"selection": selects, "filters": filters, "rows": loaded})
+                receipts.append({"table": p_table, **receipt})
+            if p.expected_rows is not None and loaded != p.expected_rows:
+                raise ValueError(
+                    f"{catalogue}: {p_table} gave {loaded} rows, the release has {p.expected_rows}"
+                )
+            rows_by_pass.append(
+                {"selection": p.selection, "table": p_table, "filters": p.filters, "rows": loaded}
+            )
             total += loaded
         if total == 0:
             raise ValueError(f"{catalogue}: VizieR returned no rows")
@@ -364,6 +449,7 @@ _CATALOGUE_FACTS = (
     "reference_url",
 )
 _REQUEST_FACTS = (
+    "table",
     "constraints",
     "mirror",
     "url",
@@ -380,7 +466,8 @@ def provenance(
     catalogue: str, receipts: list[dict[str, Any]], rows_by_pass: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """validation_metrics for one load: what was asked, of whom, and what came back."""
-    table, cols, _, _, _ = SPECS[catalogue]
+    table, cols, _, _, passes = SPECS[catalogue]
+    cols = cols or tuple(c for p in passes for c in (p.columns or ()))
     facts: dict[str, Any] = {}
     for r in receipts:
         for key in _CATALOGUE_FACTS:
