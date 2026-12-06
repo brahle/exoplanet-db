@@ -15,6 +15,7 @@ from exoplanet_db.models import (
     Signal,
     Target,
 )
+from exoplanet_db.services.dossier_context import dossier_context, stellar_parameter_scope
 from exoplanet_db.services.system_physics import (
     planet_radius_earth,
     semi_major_axis_au,
@@ -236,6 +237,13 @@ class CatalogService:
         star_mass = target.mass_msun or star_mass_from_payloads(payloads)
         star_teff = target.teff_k or star_teff_from_payloads(payloads)
 
+        def dossiers(s: Signal) -> list[dict[str, Any]]:
+            ctxs = (
+                dossier_context(r.source_name, r.source_key, r.commit_sha, r.raw_payload)
+                for r in sorted(s.reports, key=lambda r: (r.source_name, r.source_key))
+            )
+            return [c for c in ctxs if c is not None]
+
         def physical(s: Signal) -> dict[str, Any]:
             raw = next((r.raw_payload for r in s.reports if r.raw_payload), None)
             radius, radius_basis = planet_radius_earth(raw, s.primary_depth_ppm, star_radius)
@@ -261,6 +269,11 @@ class CatalogService:
                 "depth_err_ppm": fit.depth_err_ppm if fit else None,
                 "radius_earth": radius,
                 "radius_basis": radius_basis,
+                # Set when a dossier says the stellar values behind a derived radius belong to
+                # the catalogue aperture target, with the physical host and dilution unresolved
+                "stellar_parameter_scope": stellar_parameter_scope(dossiers(s))
+                if radius_basis == "transit_depth"
+                else None,
                 "semi_major_axis_au": a_au,
                 "semi_major_axis_basis": a_basis,
                 "fit_model": fit.fit_model if fit else None,
@@ -302,6 +315,7 @@ class CatalogService:
                 "tess_mag": target.tess_mag,
             },
             "system": [physical(s) for s in siblings],
+            "dossiers": dossiers(signal),
         }
 
     @staticmethod

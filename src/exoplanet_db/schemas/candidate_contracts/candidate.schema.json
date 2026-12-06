@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/brahle/exoplanet-candidates/blob/main/schemas/candidate.schema.json",
+  "title": "Versioned transit-like signal dossier",
+  "description": "Dispatch by declared schema_version; use a pinned versioned schema for ingestion.",
+  "oneOf": [
+    {
+      "$ref": "candidate-1.0.schema.json"
+    },
+    {
+      "$ref": "candidate-1.1.schema.json"
+    },
+    {
+      "$ref": "candidate-1.2.schema.json"
+    },
+    {
+      "$ref": "candidate-1.3.schema.json"
+    },
+    {
+      "$ref": "candidate-1.4.schema.json"
+    }
+  ]
+}

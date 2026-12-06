@@ -346,7 +346,12 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
     with uncertainties, host star, disposition, planet score with the factors behind it,
     localisation/timing status, scientific limits and every source with a link. For
     exoplanet-candidates dossiers, "vetting" holds the published vetting progress, warnings,
-    diagnostics, any matching external report and physical-fit review.
+    diagnostics, any matching external report and physical-fit review, and "dossiers" holds
+    each dossier's schema_version with its own target association, measurements, epoch-period
+    covariance, schema-1.3 shape covariance (fit; physical_parameters_status not_fitted) and
+    host context (catalogue aperture target; physical host and dilution unresolved).
+    "uncertainty" says per quantity whether an error is reported or unavailable; null is never
+    zero, and conditional covariances are not posteriors or calibrated timing windows.
     """
     if AsyncSessionLocal is not None:
         async with AsyncSessionLocal() as session:
@@ -381,9 +386,12 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
                     "epoch_bjd": planet["epoch_bjd"],
                     "epoch_err_d": planet["epoch_err_d"],
                     "duration_h": planet["duration_h"],
+                    "duration_err_h": planet["duration_err_h"],
                     "depth_ppm": planet["depth_ppm"],
+                    "depth_err_ppm": planet["depth_err_ppm"],
                     "radius_earth": planet["radius_earth"],
                     "radius_basis": planet["radius_basis"],
+                    "stellar_parameter_scope": planet["stellar_parameter_scope"],
                 },
                 "assessment": {
                     "disposition": signal.current_disposition,
@@ -404,6 +412,7 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
                 "vetting": next(
                     (s["vetting"] for s in detail["sources"] if s.get("vetting")), None
                 ),
+                "dossiers": detail["dossiers"],
                 "harmonic_links": [
                     {
                         "harmonic_candidate_id": h.harmonic_signal_id,
@@ -452,9 +461,12 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
             "epoch_bjd": c.get("epoch_bjd"),
             "epoch_err_d": c.get("epoch_err_d"),
             "duration_h": c.get("duration_h"),
+            "duration_err_h": planet.get("duration_err_h"),
             "depth_ppm": c.get("depth_ppm"),
+            "depth_err_ppm": planet.get("depth_err_ppm"),
             "radius_earth": planet.get("radius_earth"),
             "radius_basis": planet.get("radius_basis"),
+            "stellar_parameter_scope": planet.get("stellar_parameter_scope"),
         },
         "assessment": {
             "disposition": c.get("current_disposition"),
@@ -470,6 +482,7 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
             for src in c.get("sources", [])
         ],
         "vetting": next((s["vetting"] for s in c.get("sources", []) if s.get("vetting")), None),
+        "dossiers": c.get("dossiers", []),
         "harmonic_links": [],
     }
 

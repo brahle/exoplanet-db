@@ -26,6 +26,7 @@ from exoplanet_db.models import (
     Signal,
     Target,
 )
+from exoplanet_db.schemas.contracts import ContractError, validate_candidate
 from exoplanet_db.schemas.dossier import CandidateDossier
 from exoplanet_db.services.reconciliation import match_signal_to_existing
 
@@ -137,6 +138,11 @@ class GitDossierIngest:
         with open(candidate_file, encoding="utf-8") as f:
             candidate_raw = json.load(f)
 
+        # The contract the record declares (1.0-1.4); unknown versions are rejected
+        try:
+            validate_candidate(candidate_raw)
+        except ContractError as exc:
+            raise DossierValidationError(str(exc)) from exc
         dossier = CandidateDossier.model_validate(candidate_raw)
 
         # 2b. Vetting evidence, read only from files the manifest seals
@@ -236,21 +242,35 @@ class GitDossierIngest:
                 signal.current_disposition = signal_disposition
                 signal.source_localisation_status = source_loc
                 signal.timing_consistency_status = timing_cons
-            # Drop what the previous version of this dossier contributed, then add the current
-            previous = await self._previous_limits(git_repo, dossier.id)
-            kept = [
-                line
-                for line in dossier_vetting.strip_lines(signal.scientific_limits)
-                if line not in previous
-            ]
-            signal.scientific_limits = list(dict.fromkeys(kept + combined_limits))
+                # Only dossiers describe this signal, so its headline values are theirs
+                self._set_primary(signal, dossier)
+                # and so are all of its limit lines: rebuilt, not patched, so lines from
+                # superseded dossier versions (e.g. "duration uncertainty unavailable" after
+                # schema 1.3 published one) cannot linger
+                signal.scientific_limits = list(
+                    dict.fromkeys(
+                        await self._other_dossier_limits(git_repo, dossier.id, signal.id)
+                        + combined_limits
+                    )
+                )
+            else:
+                # Drop what the previous version of this dossier contributed, then add the
+                # current
+                previous = await self._previous_limits(git_repo, dossier.id)
+                kept = [
+                    line
+                    for line in dossier_vetting.strip_lines(signal.scientific_limits)
+                    if line not in previous
+                ]
+                signal.scientific_limits = list(dict.fromkeys(kept + combined_limits))
         else:
             signal = Signal(
                 target_id=target.id,
-                display_name=f"{target.primary_name}.01",
+                display_name=await self._display_name(target),
                 primary_period_d=dossier.signal.period_d.value,
                 primary_period_err_d=dossier.signal.period_d.error,
                 primary_epoch_bjd=dossier.signal.epoch_bjd_tdb,
+                primary_epoch_err_d=dossier.signal.epoch_btjd.error,
                 primary_duration_h=dossier.signal.duration_h.value,
                 primary_depth_ppm=dossier.signal.depth_ppm.value,
                 current_disposition=signal_disposition,
@@ -346,6 +366,51 @@ class GitDossierIngest:
             )
         await self.session.commit()
         return signal
+
+    @staticmethod
+    def _set_primary(signal: Signal, dossier: CandidateDossier) -> None:
+        s = dossier.signal
+        signal.primary_period_d = s.period_d.value
+        signal.primary_period_err_d = s.period_d.error
+        signal.primary_epoch_bjd = s.epoch_bjd_tdb
+        signal.primary_epoch_err_d = s.epoch_btjd.error
+        signal.primary_duration_h = s.duration_h.value
+        signal.primary_depth_ppm = s.depth_ppm.value
+
+    async def _display_name(self, target: Target) -> str:
+        """TIC n.01 for a star's first signal, .02 for its second, and so on."""
+        names = set(
+            (
+                await self.session.execute(
+                    select(Signal.display_name).where(Signal.target_id == target.id)
+                )
+            ).scalars()
+        )
+        n = 1
+        while f"{target.primary_name}.{n:02d}" in names:
+            n += 1
+        return f"{target.primary_name}.{n:02d}"
+
+    async def _other_dossier_limits(
+        self, git_repo: str, dossier_id: str, signal_id: str
+    ) -> list[str]:
+        """Limit lines of the other dossiers already on this signal (normally none)."""
+        lines: list[str] = []
+        for (raw,) in (
+            await self.session.execute(
+                select(Report.raw_payload).where(
+                    Report.signal_id == signal_id,
+                    Report.source_name == f"git:{git_repo}",
+                    Report.source_key != dossier_id,
+                )
+            )
+        ).all():
+            if not isinstance(raw, dict):
+                continue
+            for section in ("signal", "novelty", "reproducibility"):
+                lines.extend(((raw.get(section) or {}).get("limits")) or [])
+            lines.extend(dossier_vetting.limit_lines(raw.get(dossier_vetting.VETTING_KEY)))
+        return lines
 
     async def _previous_limits(self, git_repo: str, dossier_id: str) -> set[str]:
         """Limit lines the stored version of this dossier added to its signal."""

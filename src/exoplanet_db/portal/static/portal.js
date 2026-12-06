@@ -665,7 +665,9 @@ function renderDossier(c) {
     false_positive: 'badge-false-positive',
   }[c.current_disposition] || 'badge-candidate';
   const otherSources = (c.sources || []).length - (c.primary_source ? 1 : 0);
-  const radiusNote = planet.radius_basis === 'transit_depth' ? 'from depth' : planet.radius_basis === 'catalogue' ? 'published' : '';
+  const radiusNote = planet.radius_basis === 'transit_depth'
+    ? (planet.stellar_parameter_scope ? 'from depth; aperture-target star, host unresolved' : 'from depth')
+    : planet.radius_basis === 'catalogue' ? 'published' : '';
   const aNote = planet.semi_major_axis_basis === 'kepler3_assumed_solar_mass' ? 'assumes 1 M☉' : planet.semi_major_axis_basis ? 'Kepler III' : '';
 
   const metric = (label, value, note) => `

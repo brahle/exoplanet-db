@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/brahle/exoplanet-candidates",
+  "commit": "d9778f1c665417c906f01001628ef23202aca3d1",
+  "files": {
+    "candidate-1.0.schema.json": "c90277b284239138a54d3c46fbe1c9cf53ab2b1a688c3af16ed4badcc3d8a3b7",
+    "candidate-1.1.schema.json": "6e56a7e81b53774df31858100b12515830d441ed7c9a2034dd8ef77fcdaa9a86",
+    "candidate-1.2.schema.json": "25f4f1764726f56be8acc0cb699c9d6e9017a0508cf64e41d517992af3489375",
+    "candidate-1.3.schema.json": "47c9b5619c5453210da3229a4d3e8c7412af3225168ced8f2f41ba0b5673fb84",
+    "candidate-1.4.schema.json": "9a0bbc5da8546544a07d7e86827d1135b47c69bca0bbb3b3005a98f3a92ff1f8",
+    "candidate.schema.json": "dc17e902e7d84e164164671c1f2683b68b1948510442fd5505adb03da7b93293"
+  }
+}
