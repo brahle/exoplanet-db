@@ -25,6 +25,38 @@ TIC_ATTEMPTS = 3
 TIC_RETRY_PAUSE_S = 30.0
 
 
+# The limit lines catalogue ingests (NASA, ExoFOP, eumemic) add to a signal. Each source
+# builds its lines from these, and a dossier re-ingest on a shared signal keeps only lines
+# that match them: everything else on the signal was written by a dossier, so it is rebuilt
+# from the current dossiers rather than patched (see git_dossier).
+NASA_COMPOSITE_LIMIT = "NASA confirmed exoplanet composite row"
+NASA_NO_PERIOD_LIMIT = "Orbital period unconstrained (e.g. direct imaging or partial arc)"
+TOI_LIMIT_PREFIX = "NASA Exoplanet Archive TESS Object of Interest ("
+TFOPWG_LIMIT = "TFOPWG disposition classification pipeline"
+CTOI_LIMIT_PREFIX = "ExoFOP community TOI "
+CTOI_PROMOTED_LIMIT_PREFIX = "Promoted to TOI "
+CTOI_NO_PERIOD_LIMIT = "No period published (single transit or unconstrained)"
+EUMEMIC_LIMIT_PREFIX = "eumemic/exoplanets"
+EUMEMIC_TESS_ONLY_LIMIT = "TESS-only vetting; ground-based follow-up needed to confirm or reject."
+
+_CATALOGUE_LIMIT_OPENINGS = (
+    NASA_COMPOSITE_LIMIT,
+    NASA_NO_PERIOD_LIMIT,
+    TOI_LIMIT_PREFIX,
+    TFOPWG_LIMIT,
+    CTOI_LIMIT_PREFIX,
+    CTOI_PROMOTED_LIMIT_PREFIX,
+    CTOI_NO_PERIOD_LIMIT,
+    EUMEMIC_LIMIT_PREFIX,
+    EUMEMIC_TESS_ONLY_LIMIT,
+)
+
+
+def is_catalogue_limit(line: str) -> bool:
+    """True for a limit line a catalogue ingest wrote, not a dossier."""
+    return line.startswith(_CATALOGUE_LIMIT_OPENINGS)
+
+
 def _column_values(obj: Any, skip: tuple[str, ...] = ("id", "created_at")) -> dict[str, Any]:
     mapper = sa_inspect(type(obj))
     return {

@@ -20,7 +20,8 @@ AI agent-friendly, lightweight exoplanet database and public portal with first-c
     against the contract its `schema_version` names (1.0-1.4, copied unchanged with their hashes from
     the commit in `src/exoplanet_db/schemas/candidate_contracts/SOURCE.json`); unknown versions are
     rejected. `get_candidate_dossier` and `/v1/candidates/{id}` return each dossier's association, host
-    context, covariance and schema 1.3 shape uncertainty as published.
+    context, covariance and schema 1.3 shape uncertainty as published. Each re-ingest rebuilds a
+    signal's dossier limit lines from the current dossiers; lines from NASA, ExoFOP and eumemic stay.
   - Eclipsing-binary and variable-star reference catalogues via VizieR (TESS EBs, TESS Ten Thousand EBs, Gaia DR3 eclipsing binaries, AAVSO VSX), used for contamination checks in `check_novelty`; each load records its VizieR requests and response hashes (`/v1/snapshots/{id}`).
     Gaia DR3 entries keep the exact 64-bit `source_id`, period = 1/Freq, and the primary-eclipse
     epoch (TimeRef + PhaseE1/Freq) as derived on Gaia's BJD_TCB and converted to BJD_TDB.

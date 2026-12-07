@@ -341,10 +341,6 @@ def limit_lines(summary: dict[str, Any] | None) -> list[str]:
     return lines
 
 
-def strip_lines(limits: list[str] | None) -> list[str]:
-    return [line for line in limits or [] if not line.startswith(LIMIT_PREFIX)]
-
-
 def github_url(repo: str, sha: str, dossier: str) -> str:
     return (
         f"https://github.com/{repo}/blob/{sha}/candidates/{dossier}/evidence/vetting-findings.json"

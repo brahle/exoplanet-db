@@ -12,7 +12,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exoplanet_db.ingest.common import signal_for_existing_report, upsert_fit, upsert_report
+from exoplanet_db.ingest.common import (
+    EUMEMIC_LIMIT_PREFIX,
+    EUMEMIC_TESS_ONLY_LIMIT,
+    signal_for_existing_report,
+    upsert_fit,
+    upsert_report,
+)
 from exoplanet_db.models import (
     EphemerisFit,
     PublishedSnapshot,
@@ -239,11 +245,11 @@ class EumemicIngest:
             tier_disposition, verdict = tier_verdict(r["tier"], r["raw"].get("c_reason"))
             if r["tier"] in COUNTED_TIERS:
                 limits = [
-                    f"eumemic/exoplanets tier {r['tier']} candidate ({source_file})",
-                    "TESS-only vetting; ground-based follow-up needed to confirm or reject.",
+                    f"{EUMEMIC_LIMIT_PREFIX} tier {r['tier']} candidate ({source_file})",
+                    EUMEMIC_TESS_ONLY_LIMIT,
                 ]
             else:
-                limits = [f"eumemic/exoplanets: {verdict} ({source_file})"]
+                limits = [f"{EUMEMIC_LIMIT_PREFIX}: {verdict} ({source_file})"]
 
             if matched_signal:
                 signal = matched_signal
@@ -251,7 +257,7 @@ class EumemicIngest:
                 if signal.id not in self._touched:
                     # Drop the previous run's eumemic verdicts, so a re-tiered signal shows the
                     # current one only
-                    previous = [x for x in previous if not x.startswith("eumemic/exoplanets")]
+                    previous = [x for x in previous if not x.startswith(EUMEMIC_LIMIT_PREFIX)]
                 signal.scientific_limits = list(dict.fromkeys(previous + limits))
                 await self._settle_disposition(signal, tier_disposition)
             else:
@@ -749,7 +755,7 @@ async def attach_vetting_rows(
                 if r["fails"]
                 else "passed, but not promoted to a candidate"
             )
-            line = f"eumemic/exoplanets automated vetting ({r['raw']['file']}): {verdict}"
+            line = f"{EUMEMIC_LIMIT_PREFIX} automated vetting ({r['raw']['file']}): {verdict}"
             if line not in (signal.scientific_limits or []):
                 signal.scientific_limits = [*(signal.scientific_limits or []), line]
         attached += 1

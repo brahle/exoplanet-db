@@ -9,7 +9,14 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exoplanet_db.ingest.common import signal_for_existing_report, upsert_fit, upsert_report
+from exoplanet_db.ingest.common import (
+    CTOI_LIMIT_PREFIX,
+    CTOI_NO_PERIOD_LIMIT,
+    CTOI_PROMOTED_LIMIT_PREFIX,
+    signal_for_existing_report,
+    upsert_fit,
+    upsert_report,
+)
 from exoplanet_db.models import (
     EphemerisFit,
     PublishedSnapshot,
@@ -141,11 +148,11 @@ class ExoFOPIngest:
                     duration_h=r["duration_h"],
                 )
 
-            limits = [f"ExoFOP community TOI {r['ctoi_id']} submitted by {r['user']}"]
+            limits = [f"{CTOI_LIMIT_PREFIX}{r['ctoi_id']} submitted by {r['user']}"]
             if r["promoted_toi"]:
-                limits.append(f"Promoted to TOI {r['promoted_toi']}")
+                limits.append(f"{CTOI_PROMOTED_LIMIT_PREFIX}{r['promoted_toi']}")
             if not period:
-                limits.append("No period published (single transit or unconstrained)")
+                limits.append(CTOI_NO_PERIOD_LIMIT)
 
             if matched_signal:
                 signal = matched_signal
