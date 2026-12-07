@@ -12,7 +12,7 @@ from exoplanet_db.models.entities import Report, Signal, Target
 
 # Header and rows in the shape of results_public/candidates_allsky.csv
 ALLSKY_CSV = """TIC,P_d,P_err,T0_BJD,Rp_Re,b,T14_h,depth_ppm,MES,n_transits,Tmag,Teff,Rstar,dist_pc,ruwe,set,tier
-137499615,0.991911,4e-06,2458842.66166,1.56,0.53,1.2,493,12.7,177,11.63,4052,0.65,90.1,1.15,SNR>=9,A
+137499615,0.991911,4e-06,2458842.66166,1.56,0.53,1.2,493,12.7,177,11.63,4052,0.65,90.1,1.15,SNR>=9,M
 200000001,3.5,1e-05,2459000.5,2.0,0.2,2.0,800,10,30,11.0,5000,0.9,100,1.0,SNR>=9,N
 200000002,7.25,2e-05,2459001.5,1.1,0.4,1.8,150,8,20,12.0,4500,0.7,80,1.0,SNR 7.5-9,L1
 200000003,1.25,1e-05,2459002.5,3.0,0.1,1.5,900,9,40,10.0,5200,0.9,60,1.0,neighbour<15",likely EB
@@ -22,7 +22,7 @@ ALLSKY_CSV = """TIC,P_d,P_err,T0_BJD,Rp_Re,b,T14_h,depth_ppm,MES,n_transits,Tmag
 
 def test_parse_keeps_real_values_and_stable_keys():
     rows = EumemicIngest(None).parse_candidates_csv(ALLSKY_CSV)
-    assert [r["tier"] for r in rows] == ["A", "N", "L1", "LIKELY EB", "C"]
+    assert [r["tier"] for r in rows] == ["M", "N", "L1", "LIKELY EB", "C"]
     first = rows[0]
     assert first["source_key"] == "TIC137499615_P0.992"
     assert first["depth_ppm"] == 493.0 and first["duration_h"] == 1.2
@@ -32,16 +32,16 @@ def test_parse_keeps_real_values_and_stable_keys():
 
 
 def test_parse_does_not_invent_missing_depth_or_duration():
-    rows = EumemicIngest(None).parse_candidates_csv("TIC,P_d,T0_BJD,tier\n1,2.0,2459000.0,A\n")
+    rows = EumemicIngest(None).parse_candidates_csv("TIC,P_d,T0_BJD,tier\n1,2.0,2459000.0,M\n")
     assert rows[0]["depth_ppm"] is None and rows[0]["duration_h"] is None
 
 
 def test_earlier_tier_lookup_matches_on_tic_and_period():
     tiers = [
-        {"TIC": "354944123", "P_d": "18.908204", "tier": "A"},
+        {"TIC": "354944123", "P_d": "18.908204", "tier": "M"},
         {"TIC": "1", "P_d": "2.0", "tier": "C"},
     ]
-    assert _earlier_tier(tiers, "354944123", 18.90820) == "A"
+    assert _earlier_tier(tiers, "354944123", 18.90820) == "M"
     assert _earlier_tier(tiers, "354944123", 9.45) is None
     assert _earlier_tier(tiers, "1", 2.0) == "C"
 
@@ -105,7 +105,7 @@ async def test_discarded_rows_are_ingested_with_their_verdict():
         assert any("tier C" in x and "(grazing)" in x for x in c.scientific_limits)
 
     # Re-tiered in a later release: the old verdict is replaced, not appended
-    retiered = [dict(r, tier="B") if r["tic"] == "200000004" else r for r in rows]
+    retiered = [dict(r, tier="S") if r["tic"] == "200000004" else r for r in rows]
     async with factory() as session:
         await EumemicIngest(session).ingest_candidates(retiered, commit_sha="def")
     async with factory() as session:
@@ -116,7 +116,7 @@ async def test_discarded_rows_are_ingested_with_their_verdict():
         ).scalar_one()
         assert c.current_disposition == "planet_candidate"
         assert [x for x in c.scientific_limits if x.startswith("eumemic")] == [
-            "eumemic/exoplanets tier B candidate (results_public/candidates.csv)"
+            "eumemic/exoplanets tier S candidate (results_public/candidates.csv)"
         ]
 
     # Vetting evidence attaches to existing signals only, never creates them

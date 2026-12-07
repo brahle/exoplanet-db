@@ -14,6 +14,8 @@ AI agent-friendly, lightweight exoplanet database and public portal with first-c
     counted or not, as a report with its tier as published and its commit, file, row and SHA-256s.
     Rows that contradict the documented columns are rejected and listed in the snapshot. Its verdict
     never overrides an exoplanet-candidates dossier; disagreements are listed as disposition conflicts.
+    Counted tiers M, S, N and L1 set the planet score's base; a tier label outside eumemic's documented
+    set fails both the ingest step and the score step rather than being scored as "not counted".
   - Versioned Git candidate dossiers (`brahle/exoplanet-candidates`). Each `candidate.json` is validated
     against the contract its `schema_version` names (1.0-1.4, copied unchanged with their hashes from
     the commit in `src/exoplanet_db/schemas/candidate_contracts/SOURCE.json`); unknown versions are

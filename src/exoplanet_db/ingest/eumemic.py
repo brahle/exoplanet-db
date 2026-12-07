@@ -136,7 +136,7 @@ def parse_table(
 class EumemicIngest:
     """
     Community adapter for eumemic/exoplanets catalog.
-    Ingests candidate tables, ephemerides, predictions, and vetting tiers (A, B, N, L1, C).
+    Ingests candidate tables, ephemerides, predictions, and vetting tiers (M, S, N, L1, C, ...).
     Enforces CC BY 4.0 attribution and normalises BJD_TDB to BTJD (BJD - 2457000).
     """
 
@@ -364,10 +364,13 @@ class EumemicIngest:
             self.adopted_keys += 1
 
 
-# Tiers M (several on the star), S (single), N (crowded field) and L1 (low SNR) are eumemic's
-# counted planet candidates. M and S were called A and B until 27 October 2026; the old names
-# stay counted for commits from before then.
-COUNTED_TIERS = {"M", "S", "N", "L1", "A", "B"}
+# The tier labels documented in results_public/README.md ("Tier labels") at the pinned commit.
+# Tiers M (several counted candidates on the star), S (single), N (crowded field) and L1 (low
+# SNR) are eumemic's counted planet candidates. M and S were called A and B until 27 October 2026
+# (upstream 2bd8b926, a rename: no candidate changed tier). No table at the current commit and no
+# stored report uses A or B any more, so the old names are unknown labels like any other: they
+# fail the step here and the planet score refuses them (services/planet_score.py).
+COUNTED_TIERS = {"M", "S", "N", "L1"}
 PUBLISHED_TIERS = COUNTED_TIERS  # kept for callers of the old name
 # Everything else eumemic documents but does not count: (disposition, what it means)
 DISCARDED_TIERS = {

@@ -15,11 +15,18 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from exoplanet_db.ingest.eumemic import COUNTED_TIERS, DISCARDED_TIERS
 from exoplanet_db.models import Report, Signal, Target
 
 R_SUN_IN_R_EARTH = 109.076
 
-EUMEMIC_TIER_BASE = {"A": 55, "B": 45, "N": 35, "L1": 30}
+# Every eumemic tier label the ingest knows (ingest/eumemic.py, from results_public/README.md
+# "Tier labels") is either counted, with a base, or discarded, with a penalty. A label in neither
+# fails the score step instead of being scored as "not counted": that is how the A/B -> M/S
+# rename of 27 October 2026 silently cost every M and S candidate its tier until v0.1.40.
+# Counted: M and S were A and B before the rename (no candidate changed tier), so they keep A's
+# and B's bases; N (crowded field) and L1 (low SNR) as before.
+EUMEMIC_TIER_BASE = {"M": 55, "S": 45, "N": 35, "L1": 30}
 # Signals eumemic investigated and did not count: (penalty, why)
 EUMEMIC_DISCARD = {
     "LIKELY EB": (-40, "eumemic/exoplanets: likely eclipsing binary"),
@@ -30,6 +37,18 @@ EUMEMIC_DISCARD = {
     "UNTIERED": (-10, "eumemic/exoplanets: listed but not counted (neighbour within 15\u2033)"),
     "REPORTED": (0, "eumemic/exoplanets: already reported elsewhere"),
 }
+if set(EUMEMIC_TIER_BASE) != COUNTED_TIERS or set(EUMEMIC_DISCARD) != set(DISCARDED_TIERS):
+    raise RuntimeError(
+        "planet_score's eumemic tiers differ from the ingest's: counted "
+        f"{sorted(EUMEMIC_TIER_BASE)} vs {sorted(COUNTED_TIERS)}, discarded "
+        f"{sorted(EUMEMIC_DISCARD)} vs {sorted(DISCARDED_TIERS)}"
+    )
+
+
+class UnknownEumemicTierError(ValueError):
+    """An eumemic tier label the score has no mapping for (counted or discarded)."""
+
+
 VETTING_SOURCE = "eumemic/exoplanets:vetting"
 # Warnings published in exoplanet-candidates' own vetting (vetting.json): (penalty, why)
 DOSSIER_WARNINGS = {
@@ -73,6 +92,11 @@ def _factor(label: str, delta: int) -> dict[str, Any]:
 
 
 def score(e: Evidence) -> tuple[int, list[dict[str, Any]]]:
+    unknown = (e.eumemic_tiers - EUMEMIC_TIER_BASE.keys()) | (
+        e.eumemic_discards.keys() - EUMEMIC_DISCARD.keys()
+    )
+    if unknown:
+        raise UnknownEumemicTierError(f"eumemic/exoplanets tier labels {sorted(unknown)} unmapped")
     factors: list[dict[str, Any]] = []
 
     # 1. Base: the strongest classification
@@ -92,8 +116,8 @@ def score(e: Evidence) -> tuple[int, list[dict[str, Any]]]:
     elif e.toi_dispositions & {"APC"}:
         base, label = 45, "TESS Object of Interest, ambiguous planet candidate"
     elif e.eumemic_tiers:
-        tier = min(e.eumemic_tiers, key=lambda t: -EUMEMIC_TIER_BASE.get(t, 0))
-        base, label = EUMEMIC_TIER_BASE.get(tier, 30), f"eumemic/exoplanets tier {tier} candidate"
+        tier = max(e.eumemic_tiers, key=lambda t: (EUMEMIC_TIER_BASE[t], t))
+        base, label = EUMEMIC_TIER_BASE[tier], f"eumemic/exoplanets tier {tier} candidate"
     elif e.ctoi_dispositions:
         base, label = 40, "ExoFOP community TOI"
     elif any(s.startswith("git:") for s in e.sources):
@@ -138,9 +162,7 @@ def score(e: Evidence) -> tuple[int, list[dict[str, Any]]]:
     # 4. Investigated and discarded elsewhere (counted in any eumemic release outweighs this)
     if not e.eumemic_tiers:
         for tier, reason in sorted(e.eumemic_discards.items()):
-            delta, label = EUMEMIC_DISCARD.get(
-                tier, (-10, f"eumemic/exoplanets: tier {tier}, not counted")
-            )
+            delta, label = EUMEMIC_DISCARD[tier]
             if reason:
                 label = f"{label} ({reason})"
             factors.append(_factor(label, delta))
@@ -282,6 +304,7 @@ async def score_signals(session: AsyncSession) -> dict[str, int]:
         )
     ).all()
     ev: dict[str, Evidence] = {}
+    unknown_tiers: dict[str, int] = defaultdict(int)
     by_target: dict[str, list[str]] = defaultdict(list)
     for sid, tid, disp, loc, timing, variables, depth, rstar in signals:
         ev[sid] = Evidence(
@@ -317,8 +340,10 @@ async def score_signals(session: AsyncSession) -> dict[str, int]:
             tier = str(raw.get("tier") or "").strip().upper()
             if tier in EUMEMIC_TIER_BASE:
                 e.eumemic_tiers.add(tier)
-            elif tier:
+            elif tier in EUMEMIC_DISCARD:
                 e.eumemic_discards[tier] = str(raw.get("c_reason") or "").strip()
+            else:
+                unknown_tiers[tier or "(empty)"] += 1
             # A discarded row's FPP is already the reason it was discarded (tier C)
             for key in ("FPP", "FPP_c") if tier in EUMEMIC_TIER_BASE else ():
                 try:
@@ -350,6 +375,14 @@ async def score_signals(session: AsyncSession) -> dict[str, int]:
                 e.published_radius_earth = float(raw.get("pl_rade"))
             except (TypeError, ValueError):
                 pass
+
+    if unknown_tiers:
+        # Before anything is written: the stored scores stay as they were and the step fails
+        raise UnknownEumemicTierError(
+            f"eumemic/exoplanets reports carry tier labels the score does not map "
+            f"{dict(unknown_tiers)}; add them to EUMEMIC_TIER_BASE or EUMEMIC_DISCARD "
+            "(and COUNTED_TIERS / DISCARDED_TIERS in ingest/eumemic.py)"
+        )
 
     for ids in by_target.values():
         live = [i for i in ids if ev[i].disposition != "false_positive"]
