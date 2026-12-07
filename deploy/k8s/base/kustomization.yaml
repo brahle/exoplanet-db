@@ -14,8 +14,8 @@ resources:
 
 images:
   - name: harbor.brahle.com/library/exoplanet-db
-    newTag: v0.1.40
-    digest: sha256:9908e360b94ee86512eae2513c4547a3dee152b4ae9f9c93faff167de0b7032e
+    newTag: v0.1.41
+    digest: sha256:74fd3ce2965fcf61b9c6049445540cf12d43f125b9232a6d559e895a2a75268f
 
 
 
