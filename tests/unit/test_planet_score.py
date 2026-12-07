@@ -39,7 +39,7 @@ def test_eclipsing_binary_red_flag_and_fpp():
         Evidence(
             "planet_candidate",
             sources={"eumemic/exoplanets"},
-            eumemic_tiers={"A"},
+            eumemic_tiers={"M"},
             eumemic_fpp=0.01,
         )
     )
@@ -87,7 +87,7 @@ def test_eumemic_discard_lowers_score_and_is_not_support():
     counted = Evidence(
         disposition="planet_candidate",
         sources={"eumemic/exoplanets"},
-        eumemic_tiers={"B"},
+        eumemic_tiers={"S"},
         eumemic_discards={"C": "MES < 10"},
     )
     assert score(counted)[0] == 45
@@ -146,3 +146,50 @@ def test_external_adverse_report_not_double_counted_with_eumemic_verdict():
         dossier_warnings={"external_adverse_report"},
     )
     assert score(alone)[0] == 10
+
+
+def test_every_documented_eumemic_tier_is_mapped_and_m_s_count():
+    from exoplanet_db.ingest.eumemic import COUNTED_TIERS, DISCARDED_TIERS
+    from exoplanet_db.services.planet_score import EUMEMIC_DISCARD, EUMEMIC_TIER_BASE
+
+    assert set(EUMEMIC_TIER_BASE) == COUNTED_TIERS == {"M", "S", "N", "L1"}
+    assert set(EUMEMIC_DISCARD) == set(DISCARDED_TIERS)
+    # Counted tiers outrank one another as the old A > B > N > L1 did
+    assert EUMEMIC_TIER_BASE["M"] > EUMEMIC_TIER_BASE["S"] > EUMEMIC_TIER_BASE["N"]
+    assert EUMEMIC_TIER_BASE["N"] > EUMEMIC_TIER_BASE["L1"]
+
+
+def test_tier_s_candidate_scores_its_tier_not_a_not_counted_penalty():
+    # TIC 358089076 at 4.264 d, live on 2026-12-07: tier S with a second signal on the star.
+    # It scored 30 (+30 documented, +10 multiplicity, -10 "tier S, not counted").
+    value, factors = score(
+        Evidence(
+            "planet_candidate",
+            sources={"eumemic/exoplanets"},
+            eumemic_tiers={"S"},
+            other_candidates_on_star=1,
+        )
+    )
+    assert value == 55
+    assert factors == [
+        {"label": "eumemic/exoplanets tier S candidate", "delta": 45},
+        {"label": "Other planets or candidates on the same star (multiplicity)", "delta": 10},
+    ]
+    value, factors = score(
+        Evidence("planet_candidate", sources={"eumemic/exoplanets"}, eumemic_tiers={"M"})
+    )
+    assert value == 55 and factors[0]["label"] == "eumemic/exoplanets tier M candidate"
+
+
+def test_unknown_eumemic_tier_fails_instead_of_scoring_not_counted():
+    import pytest
+
+    from exoplanet_db.services.planet_score import UnknownEumemicTierError
+
+    for evidence in (
+        Evidence("planet_candidate", sources={"eumemic/exoplanets"}, eumemic_tiers={"A"}),
+        Evidence("planet_candidate", sources={"eumemic/exoplanets"}, eumemic_discards={"B": ""}),
+        Evidence("planet_candidate", sources={"eumemic/exoplanets"}, eumemic_discards={"T": ""}),
+    ):
+        with pytest.raises(UnknownEumemicTierError):
+            score(evidence)
