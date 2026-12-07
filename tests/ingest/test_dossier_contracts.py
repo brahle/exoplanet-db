@@ -11,6 +11,7 @@ one star) are derived from them and must still satisfy the upstream schema.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 
@@ -309,6 +310,120 @@ async def test_superseded_dossier_limits_do_not_linger(factory, tmp_path):
         assert (await session.execute(select(Report))).scalars().all()[0].raw_payload[
             "version"
         ] == new["version"]
+
+
+def on_star(record: dict, tic: str, period: float, t0_bjd: float) -> dict:
+    """A TIC 101909456 record moved to another star and ephemeris, still schema-valid."""
+    d = copy.deepcopy(record)
+    for key in ("id", "title"):
+        d[key] = d[key].replace("101909456", tic)
+    d["target"]["tic"] = tic
+    d["target"]["aliases"] = [f"TIC {tic}"]
+    if d.get("host"):
+        d["host"]["catalogue_target"]["tic"] = tic
+    d["signal"]["period_d"]["value"] = period
+    d["signal"]["epoch_bjd_tdb"] = t0_bjd
+    d["signal"]["epoch_btjd"]["value"] = t0_bjd - d["signal"]["bjd_offset"]
+    return d
+
+
+def dossier_lines(record: dict) -> set[str]:
+    return {
+        line
+        for section in ("signal", "novelty", "reproducibility")
+        for line in (record.get(section) or {}).get("limits") or []
+    }
+
+
+@pytest.mark.asyncio
+async def test_superseded_dossier_limits_do_not_linger_on_a_shared_signal(factory, tmp_path):
+    """7c1a688e: a signal eumemic, ExoFOP and the TOI table also report keeps their lines,
+    while every line a superseded dossier version left behind goes."""
+    from exoplanet_db.ingest.common import is_catalogue_limit
+    from exoplanet_db.ingest.eumemic import ALLSKY_FILE, EumemicIngest, parse_table
+    from exoplanet_db.ingest.exofop import ExoFOPIngest
+    from exoplanet_db.ingest.runner import IngestionRunner
+
+    excerpt = (FIXTURES.parent / "eumemic_allsky_e2eee928_excerpt.csv").read_bytes()
+    rows, _ = parse_table(excerpt.decode(), ALLSKY_FILE, hashlib.sha256(excerpt).hexdigest())
+    eb = next(r for r in rows if r["tic"] == "61754177")  # real eumemic row: likely EB
+    tic, period, t0 = eb["tic"], eb["period_d"], eb["t0_bjd_tdb"]
+    old, new = (
+        on_star(load(f"tic-101909456-s01.{v}.json"), tic, period, t0)
+        for v in ("1.1", "1.3-current")
+    )
+    assert validate_candidate(old) == "1.1" and validate_candidate(new) == "1.3"
+    stale = "Duration uncertainty unavailable; null is intentional."
+    assert stale in dossier_lines(old) and stale not in dossier_lines(new)
+    assert new["signal"]["duration_h"]["error"] is not None
+
+    await ingest(factory, tmp_path, old)
+    async with factory() as session:
+        await EumemicIngest(session).ingest_candidates([eb], commit_sha=SHA)
+    async with factory() as session:
+        await ExoFOPIngest(session).ingest_ctois(
+            [
+                {
+                    "ctoi_id": f"CTOI {tic}.01",
+                    "tic": tic,
+                    "period_d": period,
+                    "period_err_d": None,
+                    "epoch_bjd": t0,
+                    "epoch_err_d": None,
+                    "depth_ppm": None,
+                    "duration_h": None,
+                    "ra_deg": None,
+                    "dec_deg": None,
+                    "teff_k": None,
+                    "radius_rsun": None,
+                    "tess_mag": None,
+                    "disposition": "planet_candidate",
+                    "reported": "PC",
+                    "promoted_toi": "9999.01",
+                    "user": "someone",
+                    "notes": "",
+                    "raw": {},
+                }
+            ]
+        )
+    async with factory() as session:
+        await IngestionRunner(session).ingest_nasa_toi(
+            [
+                {
+                    "toi": "9999.01",
+                    "toidisplay": "TOI-9999.01",
+                    "tid": int(tic),
+                    "tfopwg_disp": "PC",
+                    "pl_orbper": period,
+                    "pl_tranmid": t0,
+                }
+            ]
+        )
+    await ingest(factory, tmp_path, new)
+    async with factory() as session:
+        s = (await session.execute(select(Signal))).scalar_one()
+        sources = set((await session.execute(select(Report.source_name))).scalars())
+        assert sources == {
+            "git:brahle/exoplanet-candidates",
+            "eumemic/exoplanets",
+            "exofop_ctoi",
+            "nasa_toi",
+        }
+        catalogue = [x for x in s.scientific_limits if is_catalogue_limit(x)]
+        # one line each from eumemic, ExoFOP (CTOI + promoted) and the TOI table (2)
+        assert len(catalogue) == 5
+        # Live state: ingests before v0.1.28 accumulated lines instead of replacing them, so
+        # the 1.1 line survived next to a stored 1.3 payload that no longer has it, and the
+        # nightly re-ingest of the unchanged 1.3 record kept it
+        s.scientific_limits = [*s.scientific_limits, stale]
+        await session.commit()
+
+    await ingest(factory, tmp_path, new)
+    async with factory() as session:
+        s = (await session.execute(select(Signal))).scalar_one()
+        assert stale not in s.scientific_limits
+        assert set(s.scientific_limits) == set(catalogue) | dossier_lines(new)
+        assert s.scientific_limits[: len(catalogue)] == catalogue
 
 
 @pytest.mark.asyncio

@@ -7,7 +7,15 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exoplanet_db.ingest.common import signal_for_existing_report, upsert_fit, upsert_report
+from exoplanet_db.ingest.common import (
+    NASA_COMPOSITE_LIMIT,
+    NASA_NO_PERIOD_LIMIT,
+    TFOPWG_LIMIT,
+    TOI_LIMIT_PREFIX,
+    signal_for_existing_report,
+    upsert_fit,
+    upsert_report,
+)
 from exoplanet_db.models import (
     EphemerisFit,
     PublishedSnapshot,
@@ -129,9 +137,9 @@ class IngestionRunner:
             if matched_signal is None:
                 matched_signal = same_period_signal(candidates_to_match, eff_period)
 
-            limits = ["NASA confirmed exoplanet composite row"]
+            limits = [NASA_COMPOSITE_LIMIT]
             if eff_period == 0.0:
-                limits.append("Orbital period unconstrained (e.g. direct imaging or partial arc)")
+                limits.append(NASA_NO_PERIOD_LIMIT)
 
             if not matched_signal:
                 matched_signal = Signal(
@@ -312,8 +320,8 @@ class IngestionRunner:
                 matched_signal = same_period_signal(existing_signals, period)
 
             limits = [
-                f"NASA Exoplanet Archive TESS Object of Interest ({tfopwg or 'TOI'})",
-                "TFOPWG disposition classification pipeline",
+                f"{TOI_LIMIT_PREFIX}{tfopwg or 'TOI'})",
+                TFOPWG_LIMIT,
             ]
 
             if not matched_signal:

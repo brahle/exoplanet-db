@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from exoplanet_db.ingest import dossier_vetting
 from exoplanet_db.ingest.common import (
+    is_catalogue_limit,
     signal_for_existing_report,
     upsert_fit,
     upsert_report,
@@ -260,25 +261,22 @@ class GitDossierIngest:
             if not other_sources:
                 # Only dossiers describe this signal, so its headline values are theirs
                 self._set_primary(signal, dossier)
-                # and so are all of its limit lines: rebuilt, not patched, so lines from
-                # superseded dossier versions (e.g. "duration uncertainty unavailable" after
-                # schema 1.3 published one) cannot linger
-                signal.scientific_limits = list(
-                    dict.fromkeys(
-                        await self._other_dossier_limits(git_repo, dossier.id, signal.id)
-                        + combined_limits
-                    )
+            # Its dossier limit lines are rebuilt, not patched, so lines from superseded
+            # dossier versions (e.g. "duration uncertainty unavailable" after schema 1.3
+            # published one) cannot linger. A shared signal keeps the catalogue sources'
+            # lines; any other line came from a dossier and is replaced by the current ones.
+            kept = (
+                [line for line in signal.scientific_limits or [] if is_catalogue_limit(line)]
+                if other_sources
+                else []
+            )
+            signal.scientific_limits = list(
+                dict.fromkeys(
+                    kept
+                    + await self._other_dossier_limits(git_repo, dossier.id, signal.id)
+                    + combined_limits
                 )
-            else:
-                # Drop what the previous version of this dossier contributed, then add the
-                # current
-                previous = await self._previous_limits(git_repo, dossier.id)
-                kept = [
-                    line
-                    for line in dossier_vetting.strip_lines(signal.scientific_limits)
-                    if line not in previous
-                ]
-                signal.scientific_limits = list(dict.fromkeys(kept + combined_limits))
+            )
         else:
             signal = Signal(
                 target_id=target.id,
@@ -426,22 +424,6 @@ class GitDossierIngest:
             for section in ("signal", "novelty", "reproducibility"):
                 lines.extend(((raw.get(section) or {}).get("limits")) or [])
             lines.extend(dossier_vetting.limit_lines(raw.get(dossier_vetting.VETTING_KEY)))
-        return lines
-
-    async def _previous_limits(self, git_repo: str, dossier_id: str) -> set[str]:
-        """Limit lines the stored version of this dossier added to its signal."""
-        raw = (
-            await self.session.execute(
-                select(Report.raw_payload).where(
-                    Report.source_name == f"git:{git_repo}", Report.source_key == dossier_id
-                )
-            )
-        ).scalar()
-        if not isinstance(raw, dict):
-            return set()
-        lines: set[str] = set()
-        for section in ("signal", "novelty", "reproducibility"):
-            lines.update(((raw.get(section) or {}).get("limits")) or [])
         return lines
 
     async def ingest_repository(
