@@ -10,8 +10,13 @@ REFRESH_DAYS by the current LOADER_VERSION is skipped unless forced.
 Each load is one published_snapshots row whose validation_metrics record what was read:
 the VizieR table and its version, citation and licence URI as the response states them,
 the selection, and one receipt per request (mirror, full URL, rows, SHA-256 and size of
-the exact response bytes). TAPVizieR is offline (see ingest.vizier), so the recorded
-queries are ASU requests, not ADQL.
+the exact response bytes, and data_sha256 over the data rows alone). TAPVizieR is offline
+(see ingest.vizier), so the recorded queries are ASU requests, not ADQL.
+
+Raw responses (decision 68be9ea3): VSX, which VizieR replaces in place each month, is
+archived byte for byte when RAW_ARCHIVE_S3_* is configured (see ingest.archive), and its
+receipts name the stored object. The fixed releases are not archived: re-fetching one
+reproduces its receipts' data_sha256 (ingest.vizier.verify_request).
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ import httpx
 from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exoplanet_db.ingest import vizier
+from exoplanet_db.ingest import archive, vizier
 from exoplanet_db.models import PublishedSnapshot, VariableStar
 from exoplanet_db.services.variables import TERMS, binary_class
 
@@ -373,15 +378,20 @@ BAND_ATTEMPTS = 3
 RETRY_PAUSE_S = 30.0
 
 
+# Catalogues whose raw responses are archived: VizieR keeps no past state of B/vsx.
+ARCHIVED_CATALOGUES = frozenset({"vsx"})
+
+
 def _fetch(
     client: httpx.AsyncClient,
     table: str,
     columns,
     constraints: dict[str, str],
     receipt: dict[str, Any] | None = None,
+    spool: archive.RawSpool | None = None,
 ):
     """Stream one VizieR read as dict rows (a dense band can hold a million rows)."""
-    return vizier.stream_rows(client, table, columns, constraints, receipt=receipt)
+    return vizier.stream_rows(client, table, columns, constraints, receipt=receipt, spool=spool)
 
 
 async def _insert(session: AsyncSession, rows: list[tuple]) -> None:
@@ -406,20 +416,24 @@ async def _load_band(
     parse,
     sleep=None,
     receipt: dict[str, Any] | None = None,
+    archive_to: archive.ArchiveConfig | None = None,
 ) -> int:
     """Insert one band in chunks; a failed attempt rolls back to a savepoint and retries.
 
     Each attempt already tries every mirror, so the pause between attempts is for an
     outage that clears in minutes, or a mirror that broke off mid-response. `receipt` ends
-    up describing the attempt whose rows were kept."""
+    up describing the attempt whose rows were kept. With `archive_to`, that attempt's exact
+    response is stored before the band counts as loaded; archive.ArchiveError propagates."""
     sleep = sleep or asyncio.sleep
     receipt = {} if receipt is None else receipt
     for attempt in range(BAND_ATTEMPTS):
         savepoint = await session.begin_nested()
         count, chunk = 0, []
         receipt.clear()
+        spool = archive.RawSpool() if archive_to is not None else None
         try:
-            async with aclosing(_fetch(client, table, columns, constraints, receipt)) as rows:
+            fetch = _fetch(client, table, columns, constraints, receipt, spool)
+            async with aclosing(fetch) as rows:
                 async for raw in rows:
                     row = parse(raw)
                     if row is None or row[3] is None or row[4] is None:
@@ -429,6 +443,9 @@ async def _load_band(
                         await _insert(session, chunk)
                         count, chunk = count + len(chunk), []
             await _insert(session, chunk)
+            receipt["archive"] = None
+            if spool is not None:
+                receipt["archive"] = await _archive(client, archive_to, table, receipt, spool)
             await savepoint.commit()
             receipt["rows_loaded"] = count + len(chunk)
             receipt["attempt"] = attempt + 1
@@ -439,7 +456,27 @@ async def _load_band(
                 raise
             logger.warning("VizieR read of %s %s failed, retrying", table, constraints)
             await sleep(RETRY_PAUSE_S * (attempt + 1))
+        finally:
+            if spool is not None:
+                spool.close()
     return 0
+
+
+async def _archive(
+    client: httpx.AsyncClient,
+    cfg: archive.ArchiveConfig,
+    table: str,
+    receipt: dict[str, Any],
+    spool: archive.RawSpool,
+) -> dict[str, Any]:
+    """Store one read's exact response; checks the spool against the receipt first."""
+    if spool.raw_bytes != receipt["response_bytes"]:
+        raise archive.ArchiveError(
+            f"{table}: spooled {spool.raw_bytes} bytes, the response had {receipt['response_bytes']}"
+        )
+    key = archive.object_key(cfg, table, receipt["response_sha256"], datetime.now(UTC))
+    meta = {"response-sha256": receipt["response_sha256"], "data-sha256": receipt["data_sha256"]}
+    return await archive.put_object(client, cfg, key, spool.finish(), metadata=meta)
 
 
 async def load_catalogue(
@@ -447,6 +484,7 @@ async def load_catalogue(
 ) -> int:
     """Replace one catalogue's rows in a single transaction (readers see old or new, never half)."""
     table, cols, dec_col, banded, passes = SPECS[catalogue]
+    archive_to = archive.ArchiveConfig.from_env() if catalogue in ARCHIVED_CATALOGUES else None
     own = client is None
     client = client or httpx.AsyncClient(timeout=vizier.TIMEOUT)
     total, receipts, rows_by_pass = 0, [], []
@@ -458,7 +496,14 @@ async def load_catalogue(
                 constraints = {**p.filters, **_band_filter(dec_col, band)}
                 receipt: dict[str, Any] = {}
                 loaded += await _load_band(
-                    session, client, p_table, p_cols, constraints, p.parse, receipt=receipt
+                    session,
+                    client,
+                    p_table,
+                    p_cols,
+                    constraints,
+                    p.parse,
+                    receipt=receipt,
+                    archive_to=archive_to,
                 )
                 receipts.append({"table": p_table, **receipt})
             if p.expected_rows is not None and loaded != p.expected_rows:
@@ -478,7 +523,7 @@ async def load_catalogue(
                 snapshot_utc=now,
                 record_count=total,
                 status="validated",
-                validation_metrics=provenance(catalogue, receipts, rows_by_pass),
+                validation_metrics=provenance(catalogue, receipts, rows_by_pass, archive_to),
                 published_at=now,
             )
         )
@@ -512,11 +557,32 @@ _REQUEST_FACTS = (
     "attempt",
     "response_sha256",
     "response_bytes",
+    "data_sha256",
+    "archive",
 )
 
 
+def raw_archive_status(catalogue: str, cfg: archive.ArchiveConfig | None) -> dict[str, Any]:
+    if catalogue not in ARCHIVED_CATALOGUES:
+        return {
+            "status": "not_archived",
+            "reason": "fixed published release: a re-fetch reproduces each request's "
+            "data_sha256 (decision 68be9ea3)",
+        }
+    if cfg is None:
+        return {
+            "status": "not_configured",
+            "reason": "VizieR replaces this table in place; raw responses are archived only "
+            "when RAW_ARCHIVE_S3_* is set, and this load ran without it",
+        }
+    return {"status": "archived", **cfg.describe()}
+
+
 def provenance(
-    catalogue: str, receipts: list[dict[str, Any]], rows_by_pass: list[dict[str, Any]]
+    catalogue: str,
+    receipts: list[dict[str, Any]],
+    rows_by_pass: list[dict[str, Any]],
+    archive_to: archive.ArchiveConfig | None = None,
 ) -> dict[str, Any]:
     """validation_metrics for one load: what was asked, of whom, and what came back."""
     table, cols, _, _, passes = SPECS[catalogue]
@@ -539,6 +605,8 @@ def provenance(
         "citation": CITATIONS[catalogue],
         **TERMS.get(catalogue, {}),
         **facts,
+        "data_sha256_rule": vizier.DATA_SHA256_RULE,
+        "raw_archive": raw_archive_status(catalogue, archive_to),
         "requests": [{k: r.get(k) for k in _REQUEST_FACTS} for r in receipts],
     }
 
