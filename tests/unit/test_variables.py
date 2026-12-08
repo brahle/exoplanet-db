@@ -133,7 +133,7 @@ def test_score_same_star_listing_and_known_transit():
 async def test_load_catalogue_and_refresh(factory, monkeypatch):
     calls = []
 
-    async def fake_fetch(client, table, columns, constraints, receipt=None):
+    async def fake_fetch(client, table, columns, constraints, receipt=None, spool=None):
         for row in _fake_rows(table, constraints):
             yield row
 
@@ -220,7 +220,7 @@ async def test_load_catalogue_and_refresh(factory, monkeypatch):
 
 
 async def test_empty_catalogue_response_keeps_old_rows(factory, monkeypatch):
-    async def empty(client, table, columns, constraints, receipt=None):
+    async def empty(client, table, columns, constraints, receipt=None, spool=None):
         return
         yield
 
@@ -237,7 +237,7 @@ async def test_band_retries_after_pause_and_keeps_no_partial_rows(factory, monke
     """A read that breaks off is rolled back, paused, and read again from the start."""
     attempts, pauses = [], []
 
-    async def flaky(client, table, columns, constraints, receipt=None):
+    async def flaky(client, table, columns, constraints, receipt=None, spool=None):
         attempts.append(1)
         yield {"TIC": "7", "RAJ2000": "1", "DEJ2000": "2", "Per": "1.5", "BJD0": ""}
         if len(attempts) == 1:
@@ -257,7 +257,7 @@ async def test_band_retries_after_pause_and_keeps_no_partial_rows(factory, monke
 
 
 async def test_band_gives_up_after_all_attempts(factory, monkeypatch):
-    async def down(client, table, columns, constraints, receipt=None):
+    async def down(client, table, columns, constraints, receipt=None, spool=None):
         raise vizier.VizierUnavailable("no VizieR mirror served it")
         yield
 
