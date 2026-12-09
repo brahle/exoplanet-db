@@ -324,7 +324,7 @@ async def score_signals(session: AsyncSession) -> dict[str, int]:
                 Report.source_name,
                 Report.reported_disposition,
                 Report.raw_payload,
-            )
+            ).where(Report.valid_to.is_(None))
         )
     ).all():
         e = ev.get(sid)

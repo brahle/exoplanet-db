@@ -70,6 +70,8 @@ async def upsert_report(session: AsyncSession, report: Report) -> Report:
     """Insert `report`, or update the existing row with the same (source_name, source_key).
 
     Re-ingesting a source then refreshes its links and values instead of piling up copies.
+    A retired report that its source publishes again is reinstated; its retirement record
+    stays, with the reinstatement noted.
     """
     existing = (
         (
@@ -89,6 +91,13 @@ async def upsert_report(session: AsyncSession, report: Report) -> Report:
         return report
     for key, value in _column_values(report).items():
         setattr(existing, key, value)
+    if existing.valid_to is not None and report.valid_to is None:
+        existing.valid_to = None
+        existing.retirement = {
+            **(existing.retirement or {}),
+            "reinstated_utc": report.retrieval_utc.isoformat() if report.retrieval_utc else None,
+            "reinstated_commit": report.commit_sha,
+        }
     await session.flush()
     return existing
 

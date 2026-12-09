@@ -347,6 +347,14 @@ def _source_view(src: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _retired_view(src: dict[str, Any]) -> dict[str, Any]:
+    out = _source_view(src)
+    valid_to = src.get("valid_to")
+    out["valid_to"] = valid_to.isoformat() if hasattr(valid_to, "isoformat") else valid_to
+    out["retirement"] = src.get("retirement")
+    return out
+
+
 @tool("get_candidate_dossier")
 async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
     """
@@ -363,7 +371,9 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
     assessment.disposition_conflicts lists reports that classify the signal differently (e.g.
     an eumemic/exoplanets "likely EB" on a signal our dossier keeps unclassified): external
     verdicts, kept and shown but not adopted. eumemic sources carry their tier as published
-    and provenance (commit, file, row, line, row and file SHA-256).
+    and provenance (commit, file, row, line, row and file SHA-256). retired_sources lists
+    reports the source no longer publishes (valid_to, retirement status/reason/superseded_by),
+    kept as history and left out of sources, conflicts and the score.
     """
     if AsyncSessionLocal is not None:
         async with AsyncSessionLocal() as session:
@@ -416,6 +426,7 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
                     "disposition_conflicts": detail["disposition_conflicts"],
                 },
                 "sources": [_source_view(src) for src in detail["sources"]],
+                "retired_sources": [_retired_view(src) for src in detail["retired_sources"]],
                 "vetting": next(
                     (s["vetting"] for s in detail["sources"] if s.get("vetting")), None
                 ),
@@ -486,6 +497,7 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
             "disposition_conflicts": c.get("disposition_conflicts", []),
         },
         "sources": [_source_view(src) for src in c.get("sources", [])],
+        "retired_sources": [_retired_view(src) for src in c.get("retired_sources", [])],
         "vetting": next((s["vetting"] for s in c.get("sources", []) if s.get("vetting")), None),
         "dossiers": c.get("dossiers", []),
         "harmonic_links": [],

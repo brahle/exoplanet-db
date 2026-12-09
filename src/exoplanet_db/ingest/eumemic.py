@@ -6,6 +6,8 @@ import io
 import json
 import logging
 import math
+import re
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -146,13 +148,23 @@ class EumemicIngest:
     Enforces CC BY 4.0 attribution and normalises BJD_TDB to BTJD (BJD - 2457000).
     """
 
-    def __init__(self, session: AsyncSession):
+    def __init__(
+        self,
+        session: AsyncSession,
+        published_keys: set[str] | None = None,
+        snapshot_id: str | None = None,
+    ):
         self.session = session
         self._touched: set[str] = set()
         self._best: dict[str, str] = {}
         # Tier labels outside eumemic's documented set: our mapping is out of date
         self.unknown_tiers: dict[str, int] = {}
         self.adopted_keys = 0
+        # Every report key the pinned tables publish in this run. A rounded legacy key that is
+        # also another row's live key is that row's report and is never adopted or retired.
+        self.published_keys = published_keys
+        self.snapshot_id = snapshot_id
+        self.retired: list[dict[str, Any]] = []
 
     async def _settle_disposition(self, signal: Signal, disposition: str) -> None:
         """eumemic sets the disposition only of signals no NASA or ExoFOP table and no
@@ -173,6 +185,7 @@ class EumemicIngest:
                 select(Report.id)
                 .where(
                     Report.signal_id == signal.id,
+                    Report.valid_to.is_(None),
                     Report.source_name.in_(("nasa_pscomppars", "nasa_toi", "exofop_ctoi"))
                     | Report.source_name.startswith("git:"),
                 )
@@ -196,6 +209,11 @@ class EumemicIngest:
         """Ingests candidates parsed from eumemic/exoplanets (one file's worth of records)."""
         now = datetime.now(UTC)
         count = 0
+        live_keys = (
+            self.published_keys
+            if self.published_keys is not None
+            else {r["source_key"] for r in records}
+        )
 
         for r in records:
             tic = str(r["tic"])
@@ -222,8 +240,12 @@ class EumemicIngest:
                 self.session.add(target)
                 await self.session.flush()
 
-            if r.get("legacy_key") and r["legacy_key"] != r["source_key"]:
-                await self._adopt_legacy_key(r["legacy_key"], r["source_key"])
+            if (
+                r.get("legacy_key")
+                and r["legacy_key"] != r["source_key"]
+                and r["legacy_key"] not in live_keys
+            ):
+                await self._adopt_legacy_key(r["legacy_key"], r["source_key"], commit_sha, now)
             if r["tier"] not in KNOWN_TIERS:
                 self.unknown_tiers[r["tier"]] = self.unknown_tiers.get(r["tier"], 0) + 1
 
@@ -350,8 +372,15 @@ class EumemicIngest:
         await self.session.commit()
         return count
 
-    async def _adopt_legacy_key(self, legacy_key: str, key: str) -> None:
-        """Re-key a report stored under the P_d-rounded key to eumemic's own identifier."""
+    async def _adopt_legacy_key(
+        self, legacy_key: str, key: str, commit_sha: str, now: datetime
+    ) -> None:
+        """Fold a report stored under the P_d-rounded key into eumemic's own identifier.
+
+        Alone, the legacy report is re-keyed. When a report under the identifier exists too
+        (older code stored one per rounded period, so a refit across a rounding boundary left
+        both), the legacy one is retired as superseded by it. Either way it is adopted.
+        """
         reports = (
             (
                 await self.session.execute(
@@ -364,10 +393,187 @@ class EumemicIngest:
             .scalars()
             .all()
         )
-        if len(reports) == 1 and reports[0].source_key == legacy_key:
-            reports[0].source_key = key
+        legacy = [x for x in reports if x.source_key == legacy_key]
+        current = [x for x in reports if x.source_key == key]
+        if len(legacy) == 1 and not current:
+            legacy[0].source_key = key
             await self.session.flush()
             self.adopted_keys += 1
+        elif current and any(x.valid_to is None for x in legacy):
+            for old in legacy:
+                if old.valid_to is None:
+                    await self._retire(
+                        old,
+                        "superseded",
+                        "legacy_key",
+                        [key],
+                        commit_sha,
+                        now,
+                        f"stored under the rounded-period key {legacy_key}; eumemic publishes "
+                        f"this row as {key}",
+                    )
+            self.adopted_keys += 1
+
+    async def _retire(
+        self,
+        report: Report,
+        status: str,
+        reason: str,
+        superseded_by: list[str],
+        commit_sha: str,
+        now: datetime,
+        detail: str,
+    ) -> None:
+        """Mark a report its source no longer publishes. It stays, with when, why and which
+        snapshot retired it; its fit stops being the signal's preferred ephemeris."""
+        report.valid_to = now
+        report.retirement = {
+            "status": status,
+            "reason": reason,
+            "detail": detail,
+            "superseded_by": superseded_by,
+            "retired_utc": now.isoformat(),
+            "snapshot_id": self.snapshot_id,
+            "snapshot_commit": commit_sha,
+            "last_commit": report.commit_sha,
+            "last_retrieval_utc": report.retrieval_utc.isoformat()
+            if report.retrieval_utc
+            else None,
+        }
+        signal = await self.session.get(Signal, report.signal_id) if report.signal_id else None
+        if signal is not None and signal.preferred_ephemeris_fit_id is not None:
+            fit = (
+                await self.session.execute(
+                    select(EphemerisFit.id).where(EphemerisFit.report_id == report.id)
+                )
+            ).scalar()
+            if fit is not None and signal.preferred_ephemeris_fit_id == fit:
+                replacement = None
+                if superseded_by:
+                    replacement = (
+                        await self.session.execute(
+                            select(EphemerisFit.id)
+                            .join(Report, Report.id == EphemerisFit.report_id)
+                            .where(
+                                Report.signal_id == signal.id,
+                                Report.source_name == "eumemic/exoplanets",
+                                Report.source_key == min(superseded_by),
+                            )
+                        )
+                    ).scalar()
+                signal.preferred_ephemeris_fit_id = replacement
+        await self.session.flush()
+        self.retired.append(
+            {
+                "key": report.source_key,
+                "signal_id": report.signal_id,
+                "status": status,
+                "reason": reason,
+                "superseded_by": superseded_by,
+                "last_commit": report.commit_sha,
+            }
+        )
+
+    async def retire_unpublished(
+        self,
+        published_keys: set[str],
+        held: dict[str, str],
+        held_tics: dict[str, str],
+        commit_sha: str,
+        now: datetime,
+    ) -> dict[str, Any]:
+        """Retire current eumemic reports whose key no pinned table publishes any more.
+
+        A report is superseded when its signal keeps a current eumemic report under a key that
+        is published (the replacement keys are recorded), and retracted otherwise. Reports
+        whose row is still listed but rejected by validation (`held` by key, or `held_tics`
+        when the rejected row yields no key) keep their last good version. More orphans than
+        RETIRE_LIMIT allows means the tables changed shape rather than lost rows: nothing is
+        retired and the result says so, for the caller to fail the step.
+        """
+        active = list(
+            (
+                await self.session.execute(
+                    select(Report)
+                    .where(
+                        Report.source_name == "eumemic/exoplanets",
+                        Report.valid_to.is_(None),
+                    )
+                    .order_by(Report.source_key, Report.id)
+                )
+            ).scalars()
+        )
+        orphans: list[Report] = []
+        kept: list[dict[str, str]] = []
+        for report in active:
+            if report.source_key in published_keys:
+                continue
+            tic = _key_tic(report.source_key) or str((report.raw_payload or {}).get("TIC") or "")
+            why = held.get(report.source_key) or held_tics.get(tic)
+            if why is not None and not RETIRE_REJECTED_ROWS:
+                kept.append({"key": report.source_key, "signal_id": report.signal_id, "why": why})
+                continue
+            orphans.append(report)
+        limit = max(RETIRE_LIMIT_MIN, int(RETIRE_LIMIT_FRACTION * len(active)))
+        if len(orphans) > limit:
+            return {
+                "held": kept,
+                "refused": {
+                    "orphans": len(orphans),
+                    "limit": limit,
+                    "sample": [r.source_key for r in orphans[:20]],
+                },
+            }
+
+        published_on_signal: dict[str, list[str]] = {}
+        for report in active:
+            if report.source_key in published_keys and report.signal_id:
+                published_on_signal.setdefault(report.signal_id, []).append(report.source_key)
+        retracted_signals: set[str] = set()
+        for report in orphans:
+            replacements = sorted(published_on_signal.get(report.signal_id or "", []))
+            if replacements:
+                await self._retire(
+                    report,
+                    "superseded",
+                    "key_not_published",
+                    replacements,
+                    commit_sha,
+                    now,
+                    f"{report.source_key} is in no table at {commit_sha[:8]}; the signal is "
+                    f"published as {', '.join(replacements)}",
+                )
+            else:
+                await self._retire(
+                    report,
+                    "retracted",
+                    "key_not_published",
+                    [],
+                    commit_sha,
+                    now,
+                    f"{report.source_key} is in no table at {commit_sha[:8]}",
+                )
+                if report.signal_id:
+                    retracted_signals.add(report.signal_id)
+        for signal_id in sorted(retracted_signals - set(published_on_signal)):
+            # No current eumemic report is left on the signal: its eumemic verdict lines go,
+            # replaced by one saying the catalogue no longer lists it
+            signal = await self.session.get(Signal, signal_id)
+            if signal is None:
+                continue
+            keys = sorted(x["key"] for x in self.retired if x["signal_id"] == signal_id)
+            kept_lines = [
+                x
+                for x in (signal.scientific_limits or [])
+                if not x.startswith((EUMEMIC_LIMIT_PREFIX, EUMEMIC_TESS_ONLY_LIMIT))
+            ]
+            signal.scientific_limits = [
+                *kept_lines,
+                f"{EUMEMIC_LIMIT_PREFIX}: no longer listed at {commit_sha[:8]} "
+                f"({', '.join(keys)} retired)",
+            ]
+        await self.session.flush()
+        return {"held": kept, "refused": None}
 
 
 # The tier labels documented in results_public/README.md ("Tier labels") at the pinned commit.
@@ -404,6 +610,55 @@ DISCARDED_TIERS = {
     ),
 }
 KNOWN_TIERS = COUNTED_TIERS | set(DISCARDED_TIERS)
+
+# Retiring reports no pinned table publishes: more orphans than this in one run means a table
+# changed shape (e.g. lost its candidate_id column), so nothing is retired and the step fails.
+RETIRE_LIMIT_MIN = 25
+RETIRE_LIMIT_FRACTION = 0.01
+# A row eumemic still lists but our validation rejects keeps its last good report
+# (decision on task 4fa6098a; True retires it like a row eumemic dropped).
+RETIRE_REJECTED_ROWS = False
+_KEY_TIC = re.compile(r"^TIC(\d+)_")
+
+
+def _key_tic(key: str) -> str | None:
+    m = _KEY_TIC.match(key or "")
+    return m.group(1) if m else None
+
+
+def rejected_row_keys(
+    rejected: list[dict[str, Any]],
+) -> tuple[dict[str, str], dict[str, str], bool]:
+    """Report keys a rejected row would have had: (by key, by TIC, unidentifiable).
+
+    A row's key is its candidate_id, and its rounded P_d key when P_d parses. A row with
+    neither holds every report on its TIC; one without a TIC number cannot be placed at all.
+    """
+    by_key: dict[str, str] = {}
+    by_tic: dict[str, str] = {}
+    unidentifiable = False
+    for x in rejected:
+        raw = x.get("raw") or {}
+        why = f"{x.get('file')} row {x.get('row')}: {x.get('reason')}"
+        tic = (raw.get("TIC") or "").strip()
+        keys = [(raw.get("candidate_id") or "").strip()]
+        try:
+            period = float((raw.get("P_d") or "").strip())
+            if tic.isdigit() and math.isfinite(period) and period > 0:
+                keys.append(f"TIC{tic}_P{period:.3f}")
+        except ValueError:
+            pass
+        keys = [k for k in keys if k]
+        for k in keys:
+            by_key.setdefault(k, why)
+        if not keys:
+            if tic.isdigit():
+                by_tic.setdefault(tic, why)
+            else:
+                unidentifiable = True
+    return by_key, by_tic, unidentifiable
+
+
 DISPOSITION_ORDER = {
     "planet_candidate": 0,
     "unclassified_transit_like_signal": 1,
@@ -555,8 +810,20 @@ async def fetch_and_ingest_eumemic(session: AsyncSession) -> int:
 
     sha = await github_head_sha(EUMEMIC_REPO)
     tables = await fetch_eumemic_candidates(sha)
+    return await ingest_eumemic_tables(session, sha, tables)
+
+
+async def ingest_eumemic_tables(
+    session: AsyncSession,
+    sha: str,
+    tables: list[tuple[str, list[dict[str, Any]], dict[str, Any]]],
+) -> int:
+    """Ingest fetched tables, then retire reports none of them publishes (see
+    EumemicIngest.retire_unpublished), all recorded in one snapshot."""
     grouped, collisions = group_occurrences(tables)
-    ingest = EumemicIngest(session)
+    published = {r["source_key"] for _, records in grouped for r in records}
+    snapshot_id = str(uuid.uuid4())
+    ingest = EumemicIngest(session, published_keys=published, snapshot_id=snapshot_id)
     total = 0
     files: dict[str, dict[str, Any]] = {}
     rejected: list[dict[str, Any]] = []
@@ -574,9 +841,15 @@ async def fetch_and_ingest_eumemic(session: AsyncSession) -> int:
         rejected.extend(meta["rejected"])
         total += n
     now = datetime.now(UTC)
-    clean = not rejected and not ingest.unknown_tiers
+    held_keys, held_tics, unidentifiable = rejected_row_keys(rejected)
+    if unidentifiable:
+        retirement = {"held": [], "refused": {"unidentifiable_rejected_rows": True}}
+    else:
+        retirement = await ingest.retire_unpublished(published, held_keys, held_tics, sha, now)
+    clean = not rejected and not ingest.unknown_tiers and not retirement["refused"]
     session.add(
         PublishedSnapshot(
+            id=snapshot_id,
             source_name="eumemic/exoplanets",
             snapshot_utc=now,
             commit_sha=sha,
@@ -588,6 +861,10 @@ async def fetch_and_ingest_eumemic(session: AsyncSession) -> int:
                 "unknown_tiers": ingest.unknown_tiers,
                 "key_collisions": collisions,
                 "legacy_keys_adopted": ingest.adopted_keys,
+                # Legacy-key folds (made while rows are ingested) and unpublished keys
+                "reports_retired": ingest.retired,
+                "reports_held": retirement["held"],
+                "retirement_refused": retirement["refused"],
                 "license": "CC BY 4.0",
             },
             published_at=now,
@@ -595,15 +872,22 @@ async def fetch_and_ingest_eumemic(session: AsyncSession) -> int:
     )
     await session.commit()
     logger.info(
-        "eumemic/exoplanets @ %s: %d documented signals, %d rows rejected",
+        "eumemic/exoplanets @ %s: %d documented signals, %d rows rejected, %d reports retired, "
+        "%d held",
         sha[:8],
         total,
         len(rejected),
+        len(ingest.retired),
+        len(retirement["held"]),
     )
     if ingest.unknown_tiers:
         raise ValueError(
             f"eumemic/exoplanets @ {sha[:8]}: tier labels not in the documented set "
             f"{ingest.unknown_tiers}; update COUNTED_TIERS / DISCARDED_TIERS"
+        )
+    if retirement["refused"]:
+        raise ValueError(
+            f"eumemic/exoplanets @ {sha[:8]}: retired nothing, {retirement['refused']}"
         )
     return total
 

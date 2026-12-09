@@ -355,6 +355,7 @@ class IngestionRunner:
                         select(Report.id).where(
                             Report.signal_id == matched_signal.id,
                             Report.source_name == "nasa_pscomppars",
+                            Report.valid_to.is_(None),
                         )
                     )
                 ).first()

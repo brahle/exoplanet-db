@@ -62,7 +62,12 @@ class Target(Base):
     signals: Mapped[list[Signal]] = relationship(
         "Signal", back_populates="target", cascade="all, delete-orphan"
     )
-    reports: Mapped[list[Report]] = relationship("Report", back_populates="target")
+    # Current reports only; retired ones (Report.valid_to set) are history
+    reports: Mapped[list[Report]] = relationship(
+        "Report",
+        primaryjoin="and_(Target.id == foreign(Report.target_id), Report.valid_to.is_(None))",
+        viewonly=True,
+    )
 
     __table_args__ = (Index("idx_targets_coords", "ra_deg", "dec_deg"),)
 
@@ -116,7 +121,19 @@ class Signal(Base):
     )
 
     target: Mapped[Target] = relationship("Target", back_populates="signals")
-    reports: Mapped[list[Report]] = relationship("Report", back_populates="signal")
+    # Current reports only. A report its source no longer publishes is retired, not deleted,
+    # and is listed in retired_reports with when, why and which snapshot retired it.
+    reports: Mapped[list[Report]] = relationship(
+        "Report",
+        primaryjoin="and_(Signal.id == foreign(Report.signal_id), Report.valid_to.is_(None))",
+        viewonly=True,
+    )
+    retired_reports: Mapped[list[Report]] = relationship(
+        "Report",
+        primaryjoin="and_(Signal.id == foreign(Report.signal_id), Report.valid_to.is_not(None))",
+        order_by="Report.valid_to",
+        viewonly=True,
+    )
     ephemeris_fits: Mapped[list[EphemerisFit]] = relationship(
         "EphemerisFit", back_populates="signal", foreign_keys="EphemerisFit.signal_id"
     )
@@ -199,9 +216,14 @@ class Report(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
+    # Set when the source stops publishing this report (plan 4619b17a: removals are recorded
+    # with a valid-to time, never deleted). retirement says why, by which snapshot and, for a
+    # superseded report, which keys replaced it; a report published again is reinstated.
+    valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retirement: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
 
-    target: Mapped[Target] = relationship("Target", back_populates="reports")
-    signal: Mapped[Signal | None] = relationship("Signal", back_populates="reports")
+    target: Mapped[Target] = relationship("Target")
+    signal: Mapped[Signal | None] = relationship("Signal")
     ephemeris_fit: Mapped[EphemerisFit | None] = relationship(
         "EphemerisFit", back_populates="report", uselist=False
     )

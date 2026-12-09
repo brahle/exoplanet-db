@@ -239,6 +239,7 @@ class GitDossierIngest:
                     select(Report.id).where(
                         Report.signal_id == signal.id,
                         Report.source_name != f"git:{git_repo}",
+                        Report.valid_to.is_(None),
                     )
                 )
             ).first()
@@ -247,6 +248,7 @@ class GitDossierIngest:
                     select(Report.id).where(
                         Report.signal_id == signal.id,
                         Report.source_name.in_(AUTHORITATIVE_SOURCES),
+                        Report.valid_to.is_(None),
                     )
                 )
             ).first()
@@ -416,6 +418,7 @@ class GitDossierIngest:
                     Report.signal_id == signal_id,
                     Report.source_name == f"git:{git_repo}",
                     Report.source_key != dossier_id,
+                    Report.valid_to.is_(None),
                 )
             )
         ).all():
