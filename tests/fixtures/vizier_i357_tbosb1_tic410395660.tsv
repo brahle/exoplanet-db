@@ -1,0 +1,52 @@
+#
+#   VizieR Astronomical Server vizier.cfa.harvard.edu
+#    Date: 2026-12-09T16:33:04 [V7.6.1]
+#   In case of problem, please report to:	cds-question@unistra.fr
+#
+#
+#Coosys	J2000:	eq_FK5 J2000
+#INFO	service_protocol=ASU	  IVOID of the protocol through which the data was retrieved
+#INFO	request_date=2026-12-09T16:33:04	  Query execution date
+#INFO	request=https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=I%2f357%2ftbosb1&-out=Source%2cNSSmodel%2cRA_ICRS%2cDE_ICRS%2cPer%2ce_Per%2cTperi%2ce_Tperi%2cecc%2ce_ecc%2cK1%2ce_K1%2cSigni%2cgoodness%2cFlags&-out.max=unlimited&RA_ICRS=%3e%3d166.0%26%3c167.5&DE_ICRS=%3e%3d-21.5%26%3c-21.0	  Full request URL
+#INFO	contact=cds-question@unistra.fr	  Email or URL to contact publisher
+#INFO	server_software=VizieR/7.6.1	  Software version
+#INFO	publisher=CDS	  Data centre that produced the VOTable
+
+#RESOURCE=yCat_1357
+#Name: I/357
+#Title: Gaia DR3 Part 3. Non-single stars (Gaia Collaboration, 2022)
+#INFO	ivoid=ivo://cds.vizier/i/357	    IVOID of underlying data collection
+#INFO	data_ivoid=ivo://cds.vizier/i/357	    IVOID of underlying data collection
+#INFO	creator=Gaia collaboration	    First author or institution
+#INFO	cites=bibcode:2022yCat.1357....0G	    Bibcode of the dataset
+#INFO	journal=yCat	    Journal name
+#INFO	original_date=2022	    Year of the article publication
+#INFO	reference_url=https://cdsarc.cds.unistra.fr/viz-bin/cat/I/357	    Dataset landing page
+#INFO	citation=doi:10.26093/cds/vizier.1357	    Dataset identifier that can be used for citation
+#INFO	publication_date=2025-03-25	    Date of first publication in the data centre
+#INFO	rights_uri=https://cds.unistra.fr/vizier-org/licences_vizier.html	    Licence URI
+#Coosys	H_2016.000:	ICRS
+#Table	I_357_tbosb1:
+#Name: I/357/tbosb1
+#Title: Non-single-star orbital models for sources compatible with Single Lined Spectroscopic binary model (nss_two_body_orbit)
+#Column	Source	(I19)	Source Identifier (source_id)	[ucd=meta.id;meta.main]
+#Column	NSSmodel	(A3)	[SB1] NSS model adopted (nss_solution_type)	[ucd=meta.record]
+#Column	RA_ICRS	(F15.11)	Right ascension (ICRS) at Ep=2016.0 (added by CDS) (ra)	[ucd=pos.eq.ra;meta.main]
+#Column	DE_ICRS	(F15.11)	Declination (ICRS) at Ep=2016.0 (added by CDS) (dec)	[ucd=pos.eq.dec;meta.main]
+#Column	Per	(F22.17)	Orbital Period (period)	[ucd=time.period]
+#Column	e_Per	(D14.7)	Standard error of Orbital Period (period_error)	[ucd=stat.error;time.period]
+#Column	Tperi	(D22.15)	Periastron epoch relative to 2016.0 (t_periastron)	[ucd=time.epoch]
+#Column	e_Tperi	(F15.10)	Standard error of Periastron epoch (t_periastron_error)	[ucd=stat.error;time.epoch]
+#Column	ecc	(F22.19)	eccentricity (eccentricity)	[ucd=src.orbital.eccentricity]
+#Column	e_ecc	(F13.10)	Standard error of eccentricity (eccentricity_error)	[ucd=stat.error;src.orbital.eccentricity]
+#Column	K1	(F21.17)	Semi-amplitude of the center of mass (semi_amplitude_primary)	[ucd=phys.veloc]
+#Column	e_K1	(F12.9)	Standard error of Semi-amplitude of the center of mass (semi_amplitude_primary_error)	[ucd=stat.error;phys.veloc]
+#Column	Signi	(F11.7)	The significance of the solution (i.e. how worth keeping a model is) (significance)	[ucd=stat.fit.param]
+#Column	goodness	(D14.7)	goodness of fit in the Hipparcos sense (goodness_of_fit)	[ucd=stat.fit.goodness]
+#Column	Flags	(I8)	Quality flag for the achieved NSS solution (flags) (G2)	[ucd=meta.code.error]
+Source	NSSmodel	RA_ICRS	DE_ICRS	Per	e_Per	Tperi	e_Tperi	ecc	e_ecc	K1	e_K1	Signi	goodness	Flags
+ 	 	deg	deg	d	d	d	d	 	 	km/s	km/s	 	 	
+-------------------	---	---------------	---------------	----------------------	--------------	----------------------	---------------	----------------------	-------------	---------------------	------------	-----------	--------------	--------
+3551130637379319296	SB1	166.33560310308	-21.48786100589	 164.75426981895392942	 1.2013909e+00	-4.311421320044587e+00	  11.8660145000	 0.2101735075671400943	 0.0824323300	 13.49010179155269817	 0.997095100	 13.5294040	-9.5549595e-01	       0
+3551231212629997312	SB1	166.64557509350	-21.23659143813	  11.19527398801388074	 2.9205563e-03	-3.614181669544376e+00	   0.1054464360	 0.4267303707874700036	 0.0480862700	 35.38063723830524054	 2.436028000	 14.5239050	 1.1299621e+00	       0
+

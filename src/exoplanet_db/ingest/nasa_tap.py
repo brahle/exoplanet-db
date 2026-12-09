@@ -153,7 +153,7 @@ class NasaTapClient:
         return await self.execute_query(query)
 
 
-SOURCES = ("composite", "toi", "eumemic", "ctoi", "dossiers", "variables")
+SOURCES = ("composite", "toi", "eumemic", "ctoi", "dossiers", "variables", "gaia_nss")
 SOURCE_GROUPS = {"all": SOURCES, "nasa": ("composite", "toi")}
 
 
@@ -216,8 +216,15 @@ async def run_ingest(source: str = "all", limit: int | None = None) -> list[str]
         # Reference catalogues: reloaded monthly, or now when asked for explicitly
         return str(await refresh_catalogues(session, force=source == "variables"))
 
+    async def gaia_nss(session):
+        # Counter-evidence only; a fixed release, loaded once per LOADER_VERSION
+        from exoplanet_db.ingest import gaia_nss as nss_ingest
+
+        return await nss_ingest.refresh(session, force=source == "gaia_nss")
+
     steps = {
         "variables": variables,
+        "gaia_nss": gaia_nss,
         "composite": composite,
         "toi": toi,
         "eumemic": eumemic,
