@@ -318,6 +318,13 @@ class CandidateDetailResponse(CandidateSummary):
         "an eumemic/exoplanets 'likely EB' verdict on a signal our dossier keeps unclassified. "
         "External verdicts, not adopted and not independently reproduced",
     )
+    retired_sources: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Reports their source no longer publishes (e.g. an eumemic/exoplanets row "
+        "re-keyed after a refit). Kept as history with valid_to and retirement (status "
+        "superseded or retracted, reason, superseded_by, retiring snapshot); not counted in "
+        "sources, conflicts, score or novelty",
+    )
     attribution: dict[str, str] = Field(default_factory=lambda: ATTRIBUTION_METADATA)
 
 
@@ -787,6 +794,7 @@ async def get_candidate(
         system=[PlanetPhysics(**p) for p in detail["system"]],
         dossiers=detail["dossiers"],
         disposition_conflicts=detail["disposition_conflicts"],
+        retired_sources=detail["retired_sources"],
     )
 
 

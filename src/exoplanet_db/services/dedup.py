@@ -113,7 +113,7 @@ async def _load(
     reports = await session.execute(
         select(
             Report.id, Report.signal_id, Report.source_name, Report.source_key, Report.raw_payload
-        )
+        ).where(Report.valid_to.is_(None))
     )
     for rid, sid, source, key, raw in reports:
         if sid not in sigs:
@@ -161,7 +161,11 @@ async def _settle(session: AsyncSession, sig: _Sig) -> None:
     if signal is None:
         return
     reports = list(
-        (await session.execute(select(Report).where(Report.signal_id == sig.id))).scalars()
+        (
+            await session.execute(
+                select(Report).where(Report.signal_id == sig.id, Report.valid_to.is_(None))
+            )
+        ).scalars()
     )
     if not reports:
         return

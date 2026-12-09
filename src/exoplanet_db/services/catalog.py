@@ -189,7 +189,11 @@ class CatalogService:
         if sources := as_list(source):
             # Any of the sources, from the report rows that actually came from them
             conds.append(
-                Signal.id.in_(select(Report.signal_id).where(Report.source_name.in_(sources)))
+                Signal.id.in_(
+                    select(Report.signal_id).where(
+                        Report.source_name.in_(sources), Report.valid_to.is_(None)
+                    )
+                )
             )
         if dispositions := as_list(disposition):
             conds.append(Signal.current_disposition.in_(dispositions))
@@ -256,6 +260,7 @@ class CatalogService:
                 selectinload(Signal.target)
                 .selectinload(Target.signals)
                 .selectinload(Signal.ephemeris_fits),
+                selectinload(Signal.retired_reports),
             )
         )
         res = await self.session.execute(query)
@@ -345,6 +350,24 @@ class CatalogService:
             and r.reported_disposition != signal.current_disposition
             and r.source_name not in EVIDENCE_ONLY_SOURCES
         ]
+        # Reports the source stopped publishing: kept as history, out of everything above
+        retired = [
+            {
+                "source_name": r.source_name,
+                "source_key": r.source_key,
+                "url": source_url(
+                    r.source_name, r.source_key, r.bibcode_or_url, r.raw_payload, target.tic_id
+                ),
+                "commit_sha": r.commit_sha,
+                "retrieval_utc": r.retrieval_utc,
+                "reported_disposition": r.reported_disposition,
+                "tier": _tier(r),
+                "provenance": _provenance(r),
+                "valid_to": r.valid_to,
+                "retirement": r.retirement,
+            }
+            for r in signal.retired_reports
+        ]
         fit = self._preferred_fit(signal)
         primary = next(
             (src for r, src in zip(reports, sources) if fit is not None and r.id == fit.report_id),
@@ -365,12 +388,14 @@ class CatalogService:
             },
             "system": [physical(s) for s in siblings],
             "disposition_conflicts": conflicts,
+            "retired_sources": retired,
             "dossiers": dossiers(signal),
         }
 
     @staticmethod
     def _preferred_fit(signal: Signal) -> EphemerisFit | None:
-        fits = list(signal.ephemeris_fits or [])
+        current = {r.id for r in signal.reports or []}
+        fits = [f for f in signal.ephemeris_fits or [] if f.report_id in current]
         if not fits:
             return None
         for f in fits:
@@ -397,7 +422,8 @@ class CatalogService:
         rep_rows = (
             await self.session.execute(
                 select(Report.signal_id, Report.target_id, Report.raw_payload).where(
-                    Report.source_name.in_(["nasa_pscomppars", "nasa_toi"])
+                    Report.source_name.in_(["nasa_pscomppars", "nasa_toi"]),
+                    Report.valid_to.is_(None),
                 )
             )
         ).all()
@@ -492,7 +518,10 @@ class CatalogService:
                 )
                 .join(Signal, Signal.id == EphemerisFit.signal_id)
                 .join(Target, Target.id == Signal.target_id)
+                # A retired report's fit is a superseded ephemeris, not another transit
+                .join(Report, Report.id == EphemerisFit.report_id)
                 .where(
+                    Report.valid_to.is_(None),
                     EphemerisFit.is_coherent.is_(True),
                     EphemerisFit.period_d > 0,
                     EphemerisFit.epoch_bjd_tdb > 2400000,
@@ -502,7 +531,9 @@ class CatalogService:
                     *(
                         [
                             Signal.id.in_(
-                                select(Report.signal_id).where(Report.source_name.in_(sources))
+                                select(Report.signal_id).where(
+                                    Report.source_name.in_(sources), Report.valid_to.is_(None)
+                                )
                             )
                         ]
                         if sources
@@ -583,7 +614,8 @@ class CatalogService:
             for sid, src in (
                 await self.session.execute(
                     select(Report.signal_id, Report.source_name).where(
-                        Report.signal_id.in_({it["signal_id"] for it in items})
+                        Report.signal_id.in_({it["signal_id"] for it in items}),
+                        Report.valid_to.is_(None),
                     )
                 )
             ).all():
@@ -604,7 +636,9 @@ class CatalogService:
                     Report.source_name,
                     func.count(func.distinct(Report.signal_id)),
                     func.count(Report.id),
-                ).group_by(Report.source_name)
+                )
+                .where(Report.valid_to.is_(None))
+                .group_by(Report.source_name)
             )
         ).all()
         snapshots = (
@@ -700,7 +734,7 @@ class CatalogService:
         in_nasa_table = (
             await self.session.execute(
                 select(func.count(func.distinct(Report.signal_id))).where(
-                    Report.source_name == "nasa_pscomppars"
+                    Report.source_name == "nasa_pscomppars", Report.valid_to.is_(None)
                 )
             )
         ).scalar() or 0
@@ -708,6 +742,7 @@ class CatalogService:
             await self.session.execute(
                 select(func.count(func.distinct(Report.signal_id))).where(
                     Report.source_name == "nasa_pscomppars",
+                    Report.valid_to.is_(None),
                     Report.raw_payload["disc_facility"].as_string()
                     == "Transiting Exoplanet Survey Satellite (TESS)",
                 )

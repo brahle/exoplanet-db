@@ -16,6 +16,10 @@ AI agent-friendly, lightweight exoplanet database and public portal with first-c
     never overrides an exoplanet-candidates dossier; disagreements are listed as disposition conflicts.
     Counted tiers M, S, N and L1 set the planet score's base; a tier label outside eumemic's documented
     set fails both the ingest step and the score step rather than being scored as "not counted".
+    A report whose key no pinned table publishes any more is retired by the nightly ingest, never
+    deleted: it gets `valid_to` and a `retirement` record (superseded or retracted, why, replacing
+    keys, retiring snapshot) and moves to `retired_sources`. A row that is still listed but rejected
+    keeps its last good report (snapshot `reports_held`).
   - Versioned Git candidate dossiers (`brahle/exoplanet-candidates`). Each `candidate.json` is validated
     against the contract its `schema_version` names (1.0-1.4, copied unchanged with their hashes from
     the commit in `src/exoplanet_db/schemas/candidate_contracts/SOURCE.json`); unknown versions are
