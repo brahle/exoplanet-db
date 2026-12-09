@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from exoplanet_db.services import variables
+from exoplanet_db.services import nss, variables
 from exoplanet_db.services.catalog import CatalogService
 
 HARMONIC_RATIOS = (0.25, 1 / 3, 0.5, 2.0, 3.0, 4.0)
@@ -143,9 +143,12 @@ def evidence(
 
 
 async def checked_sources(service: CatalogService) -> list[dict[str, Any]]:
-    """Signal catalogues and the variable-star catalogues, each with its coverage."""
+    """Signal catalogues, the variable-star catalogues and the counter-evidence catalogue
+    (Gaia DR3 NSS, role counter_evidence), each with its coverage."""
     return serialise_sources(
-        await service.get_source_status() + await variables.catalogue_status(service.session)
+        await service.get_source_status()
+        + await variables.catalogue_status(service.session)
+        + await nss.catalogue_status(service.session)
     )
 
 
@@ -172,8 +175,12 @@ async def check_many(
 
     Each query is {ra_deg, dec_deg, period_d, label?}. A query with a non-positive period
     gets an "error" entry instead of evidence, so one bad row never sinks the batch.
+
+    counter_evidence lists Gaia DR3 NSS orbits in the cone at the period or a harmonic, or
+    on the same star (services.nss); it never changes status.
     """
     radius = min(float(cone_radius_arcsec), MAX_CONE_ARCSEC)
+    nss_snapshot = nss.snapshot_ref(await nss.latest_snapshot(service.session))
     results = []
     for i, q in enumerate(queries):
         label = q.get("label") if q.get("label") is not None else str(i)
@@ -187,6 +194,7 @@ async def check_many(
         var_matches = variables.match(
             var_hits, period, period_tolerance_percent, harmonic_tolerance_percent
         )
+        nss_hits = await nss.cone(service.session, ra, dec, radius)
         results.append(
             {
                 "label": label,
@@ -197,6 +205,14 @@ async def check_many(
                     harmonic_tolerance_percent,
                     var_matches,
                     len(var_hits),
+                ),
+                "nss_orbits_searched": len(nss_hits),
+                "counter_evidence": nss.match(
+                    nss_hits,
+                    period,
+                    period_tolerance_percent,
+                    harmonic_tolerance_percent,
+                    snapshot=nss_snapshot,
                 ),
             }
         )
@@ -209,5 +225,6 @@ async def check_many(
         "checked_sources": await checked_sources(service),
         "known_unindexed_sources": KNOWN_UNINDEXED_SOURCES,
         "epistemic_warning": NOVELTY_WARNING,
+        "counter_evidence_note": f"{nss.ROLE_NOTE} {nss.EPOCH_NOTE}",
         "results": results,
     }

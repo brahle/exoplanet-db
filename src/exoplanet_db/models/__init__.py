@@ -10,6 +10,7 @@ from exoplanet_db.models.entities import (
     Target,
     VariableStar,
 )
+from exoplanet_db.models.nss import GaiaNssOrbit
 
 __all__ = [
     "Base",
@@ -22,4 +23,5 @@ __all__ = [
     "ReproducibilityRun",
     "PublishedSnapshot",
     "VariableStar",
+    "GaiaNssOrbit",
 ]

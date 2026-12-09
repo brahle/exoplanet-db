@@ -13,7 +13,7 @@ from mcp.types import TextContent
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from exoplanet_db.mcp import compact as cx
-from exoplanet_db.services import bulk, novelty
+from exoplanet_db.services import bulk, novelty, nss
 from exoplanet_db.services.catalog import CatalogService
 
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -374,6 +374,9 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
     and provenance (commit, file, row, line, row and file SHA-256). retired_sources lists
     reports the source no longer publishes (valid_to, retirement status/reason/superseded_by),
     kept as history and left out of sources, conflicts and the score.
+    assessment.counter_evidence lists Gaia DR3 non-single-star orbits within 120 arcsec at the
+    signal's period (0.3%, or twice or half) or on the host itself: counter-evidence with an
+    unknown epoch relation, never part of the score or the disposition.
     """
     if AsyncSessionLocal is not None:
         async with AsyncSessionLocal() as session:
@@ -390,6 +393,13 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
                 return {"found": False, "message": f"Candidate '{candidate_id}' not found"}
             with_harmonics = await service.get_candidate_by_id(candidate_id)
             signal, target, planet = detail["signal"], detail["target"], detail["planet"]
+            counter = await nss.counter_evidence(
+                session,
+                target.ra_deg,
+                target.dec_deg,
+                signal.primary_period_d,
+                target.gaia_dr3_id,
+            )
             return {
                 "found": True,
                 "id": signal.id,
@@ -423,6 +433,7 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
                     "timing_consistency": signal.timing_consistency_status,
                     "limits": signal.scientific_limits,
                     "variable_matches": signal.variable_matches or [],
+                    "counter_evidence": counter,
                     "disposition_conflicts": detail["disposition_conflicts"],
                 },
                 "sources": [_source_view(src) for src in detail["sources"]],
@@ -494,6 +505,7 @@ async def get_candidate_dossier(candidate_id: str) -> dict[str, Any]:
             "timing_consistency": c.get("timing_consistency_status"),
             "limits": c.get("scientific_limits", []),
             "variable_matches": c.get("variable_matches", []),
+            "counter_evidence": c.get("counter_evidence"),
             "disposition_conflicts": c.get("disposition_conflicts", []),
         },
         "sources": [_source_view(src) for src in c.get("sources", [])],
@@ -565,6 +577,11 @@ async def check_novelty(
       Each lists the entry as published (type and flags verbatim, binary_class, VSX
       report_url); eclipsing_period_unknown entries have no catalogue period to compare
       and do not set the status
+    - counter_evidence: Gaia DR3 non-single-star orbits (SB1, SB2, astrometric, ...) inside
+      the cone at the period or a harmonic, or on the same star, with model type, period and
+      its error, K1, eccentricity, snapshot_id and retrieval date. epoch_relation is always
+      "unknown" (Gaia gives a periastron time, not a transit epoch). Never sets the status
+      and is not a planet probability or an adjudication
     - checked_sources: every catalogue with its coverage (last ingest, pinned commit; for
       the variable catalogues the version, citation, licence URI and snapshot_id, whose
       request receipts are at /v1/snapshots/{snapshot_id})
@@ -597,11 +614,15 @@ async def check_novelty(
             "status": result["status"],
             "cone_targets": result["cone_targets_searched"],
             "variable_stars": result.get("variable_stars_searched", 0),
+            "nss_orbits": result.get("nss_orbits_searched", 0),
         }
         if near:
             out["near"] = cx.table(cx.NEAR_MATCH_COLS, near)
         if var:
             out["var"] = cx.table(cx.VARIABLE_MATCH_COLS, var)
+        if result.get("counter_evidence"):
+            out["nss"] = cx.table(cx.NSS_MATCH_COLS, cx.nss_matches(result["counter_evidence"]))
+            out["counter_evidence_note"] = batch.get("counter_evidence_note")
         return {
             **out,
             "query": query,
@@ -618,6 +639,9 @@ async def check_novelty(
         "near_matches": result["near_matches"],
         "variable_stars_searched": result.get("variable_stars_searched", 0),
         "variable_matches": result.get("variable_matches", []),
+        "nss_orbits_searched": result.get("nss_orbits_searched", 0),
+        "counter_evidence": result.get("counter_evidence", []),
+        "counter_evidence_note": batch.get("counter_evidence_note"),
         "known_unindexed_sources": batch["known_unindexed_sources"],
         "epistemic_warning": batch["epistemic_warning"],
     }
@@ -635,7 +659,8 @@ async def check_novelty_bulk(
     check_novelty for up to 200 signals in one call. Each signal is
     {"ra_deg": float, "dec_deg": float, "period_d": float, "label": optional str}; results come
     back in order, keyed by label (or the index). Statuses and match lists are as in
-    check_novelty (catalogued signals in "near", eclipsing binaries / variables in "var").
+    check_novelty (catalogued signals in "near", eclipsing binaries / variables in "var",
+    Gaia DR3 NSS orbits in "nss": counter-evidence that never sets the status).
     checked_sources, the unindexed-source list and the epistemic warning are reported once.
     A signal with a non-positive period gets an error entry instead of evidence. Never
     returns a boolean.
@@ -646,10 +671,10 @@ async def check_novelty_bulk(
     if format != "compact":
         return result
     legend = cx.Legend()
-    summary, near_rows, var_rows = [], [], []
+    summary, near_rows, var_rows, nss_rows = [], [], [], []
     for r in result["results"]:
         if "error" in r:
-            summary.append([r["label"], "error: " + r["error"], None, 0, None, 0])
+            summary.append([r["label"], "error: " + r["error"], None, 0, None, 0, 0])
             continue
         near, var = _novelty_rows(r["label"], r, legend)
         summary.append(
@@ -660,17 +685,21 @@ async def check_novelty_bulk(
                 len(near),
                 r.get("variable_stars_searched", 0),
                 len(var),
+                len(r.get("counter_evidence", [])),
             ]
         )
         near_rows.extend(near)
         var_rows.extend(var)
+        nss_rows.extend([r["label"], *row] for row in cx.nss_matches(r.get("counter_evidence", [])))
     return {
         "query": result["query"],
         "results": cx.table(
-            ["label", "status", "cone_targets", "near", "variable_stars", "var"], summary
+            ["label", "status", "cone_targets", "near", "variable_stars", "var", "nss"], summary
         ),
         "near": cx.table(["label", *cx.NEAR_MATCH_COLS], near_rows),
         "var": cx.table(["label", *cx.VARIABLE_MATCH_COLS], var_rows),
+        "nss": cx.table(["label", *cx.NSS_MATCH_COLS], nss_rows),
+        "counter_evidence_note": result.get("counter_evidence_note"),
         "checked_sources": cx.checked_sources(result["checked_sources"]),
         "known_unindexed_sources": result["known_unindexed_sources"],
         "legend": legend.render(),

@@ -262,7 +262,7 @@ async def test_check_novelty_bulk(catalogue):
     compact = await mcp_module.check_novelty_bulk(
         [{"ra_deg": 10.0, "dec_deg": 20.0, "period_d": 6.0, "label": "alias"}]
     )
-    assert compact["results"]["rows"] == [["alias", "near_matches_found", 1, 1, 0, 0]]
+    assert compact["results"]["rows"] == [["alias", "near_matches_found", 1, 1, 0, 0, 0]]
     near = dict(zip(compact["near"]["cols"], compact["near"]["rows"][0]))
     assert near["label"] == "alias" and near["match"] == "H" and near["ratio"] == 0.5
     assert compact["legend"]["match"] == {"H": "harmonic_alias"}

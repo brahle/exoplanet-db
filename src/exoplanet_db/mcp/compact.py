@@ -257,14 +257,47 @@ def variable_matches(matches: list[dict[str, Any]], legend: Legend) -> list[list
     ]
 
 
+NSS_MATCH_COLS = [
+    "name",
+    "model",
+    "sep_arcsec",
+    "P_d",
+    "P_err_d",
+    "ratio",
+    "match",
+    "K1_km_s",
+    "ecc",
+]
+
+
+def nss_matches(matches: list[dict[str, Any]]) -> list[list[Any]]:
+    """Gaia DR3 NSS counter-evidence; match reasons are written out (nss_period_match,
+    nss_harmonic, same_star_nss_orbit). Every row's epoch relation is unknown."""
+    return [
+        [
+            m["name"],
+            m["model_type"],
+            m["separation_arcsec"],
+            sig(m.get("catalog_period_d"), 9),
+            sig(m.get("catalog_period_err_d"), 3),
+            m.get("period_ratio"),
+            m["match_reason"],
+            rnd(m.get("k1_km_s"), 2),
+            rnd(m.get("eccentricity"), 3),
+        ]
+        for m in matches
+    ]
+
+
 def checked_sources(sources: list[dict[str, Any]]) -> dict[str, Any]:
-    """records: signals indexed (signal catalogues) or stars (variable catalogues)."""
+    """records: signals indexed (signal catalogues), stars (variable catalogues) or orbits
+    (gaia_dr3_nss, counter-evidence only)."""
     return table(
         ["source", "records", "last_ingested", "commit"],
         [
             [
                 s["source_name"],
-                s.get("signals", s.get("variable_stars")),
+                s.get("signals", s.get("variable_stars", s.get("nss_orbits"))),
                 (s.get("last_ingested_utc") or "")[:10] or None,
                 (s.get("commit_sha") or "")[:12] or None,
             ]

@@ -296,6 +296,13 @@ class CandidateDetailResponse(CandidateSummary):
         description="Catalogued eclipsing binaries / variable stars within 120 arcsec of the "
         "host at this period, twice or half of it (TESS EB, Gaia DR3 EB, VSX)",
     )
+    counter_evidence: dict[str, Any] = Field(
+        default_factory=dict,
+        description="gaia_dr3_nss: Gaia DR3 non-single-star orbits within 120 arcsec at this "
+        "period (0.3%, twice or half) or on the host itself, as published with model type, "
+        "period error, snapshot_id and retrieval date. epoch_relation is 'unknown' (Gaia gives "
+        "a periastron time, not a transit epoch). Not counted in planet_score or disposition",
+    )
     host_star: HostStarResponse | None = None
     epoch_err_d: float | None = None
     planet: PlanetPhysics | None = None
@@ -773,6 +780,11 @@ async def get_candidate(
         tess_mag=star["tess_mag"],
     )
 
+    from exoplanet_db.services import nss
+
+    counter = await nss.counter_evidence(
+        session, target.ra_deg, target.dec_deg, signal.primary_period_d, target.gaia_dr3_id
+    )
     return CandidateDetailResponse(
         id=signal.id,
         target_id=signal.target_id,
@@ -793,6 +805,7 @@ async def get_candidate(
         planet_score=signal.planet_score,
         score_factors=[ScoreFactor(**f) for f in (signal.score_factors or [])],
         variable_matches=signal.variable_matches or [],
+        counter_evidence=counter,
         source_names=sorted({src["source_name"] for src in detail["sources"]}),
         host_star=host_star,
         planet=PlanetPhysics(**detail["planet"]),
