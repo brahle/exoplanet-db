@@ -187,6 +187,10 @@ async def test_load_catalogue_and_refresh(factory, monkeypatch):
 
     monkeypatch.setattr(ingest, "_fetch", fake_fetch)
     monkeypatch.delitem(ingest.SPECS, "tess_ten_thousand")  # its own tests: test_tess_ten_thousand
+    table, cols, dec, banded, passes = ingest.SPECS["tess_eb"]  # the fake release has one row
+    monkeypatch.setitem(
+        ingest.SPECS, "tess_eb", (table, cols, dec, banded, (passes[0]._replace(expected_rows=1),))
+    )
     async with factory() as s:
         out = await ingest.refresh_catalogues(s)
         assert out == {"tess_eb": 1, "gaia_dr3_eb": 1, "vsx": 1}
@@ -228,7 +232,7 @@ async def test_empty_catalogue_response_keeps_old_rows(factory, monkeypatch):
         s.add(_v(catalogue="tess_eb", name="old"))
         await s.commit()
         monkeypatch.setattr(ingest, "_fetch", empty)
-        with pytest.raises(ValueError, match="no rows"):
+        with pytest.raises(ValueError, match="tess-ebs gave 0 rows, the release has 4584"):
             await ingest.load_catalogue(s, "tess_eb")
         assert (await s.execute(select(func.count(VariableStar.id)))).scalar() == 1
 

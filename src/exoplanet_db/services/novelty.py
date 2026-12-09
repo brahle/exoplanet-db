@@ -14,7 +14,9 @@ from exoplanet_db.services.catalog import CatalogService
 HARMONIC_RATIOS = (0.25, 1 / 3, 0.5, 2.0, 3.0, 4.0)
 SAME_STAR_ARCSEC = 2.5
 MAX_CONE_ARCSEC = 3600.0
-# A TESS pixel is 21 arcsec and contaminating light reaches about 2 arcmin
+# A TESS pixel is 21 arcsec and contaminating light reaches about 2 arcmin. 120" since
+# v0.1.30 (was 30"); kept by decision on Nexus 04bcb40a. Matches stay ranked by separation
+# within each match reason. Callers that pass their own radius are unaffected.
 DEFAULT_CONE_ARCSEC = 120.0
 KNOWN_UNINDEXED_SOURCES = [
     "arxiv_astro_ph_ep_recent_preprints",

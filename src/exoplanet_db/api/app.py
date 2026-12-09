@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from exoplanet_db.api.sse_cap import SSESessionCap
 from exoplanet_db.ingest.nasa_tap import NASA_ACKNOWLEDGEMENT
 from exoplanet_db.services.catalog import CatalogService
+from exoplanet_db.services.novelty import DEFAULT_CONE_ARCSEC
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///exoplanet_db.sqlite")
 
@@ -468,7 +469,10 @@ async def cone_search(
     ra_deg: float = Query(..., ge=0.0, lt=360.0),
     dec_deg: float = Query(..., ge=-90.0, le=90.0),
     radius_arcsec: float = Query(
-        120.0, gt=0.0, le=3600.0, description="TESS pixels are 21 arcsec; light leaks ~2 arcmin"
+        DEFAULT_CONE_ARCSEC,
+        gt=0.0,
+        le=3600.0,
+        description="TESS pixels are 21 arcsec; light leaks ~2 arcmin",
     ),
     session: AsyncSession = Depends(get_session),
 ):
@@ -539,7 +543,10 @@ class NoveltyQuery(BaseModel):
 class NoveltyBatchRequest(BaseModel):
     signals: list[NoveltyQuery] = Field(min_length=1, max_length=200)
     cone_radius_arcsec: float = Field(
-        120.0, gt=0.0, le=3600.0, description="TESS pixels are 21 arcsec; light leaks ~2 arcmin"
+        DEFAULT_CONE_ARCSEC,
+        gt=0.0,
+        le=3600.0,
+        description="TESS pixels are 21 arcsec; light leaks ~2 arcmin",
     )
     period_tolerance_percent: float = Field(1.0, gt=0.0, le=50.0)
     harmonic_tolerance_percent: float = Field(1.0, gt=0.0, le=50.0)

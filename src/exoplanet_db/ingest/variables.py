@@ -45,7 +45,8 @@ LOADER_VERSION = 2
 # Per-catalogue overrides, to reload one catalogue without the others (VSX alone is ~5M
 # rows). gaia_dr3_eb reads TimeRef and PhaseE1 since v0.1.39; its rows fill in at its next
 # load (the monthly refresh, or sooner by listing it here as 3).
-LOADER_VERSIONS: dict[str, int] = {}
+# tess_eb 3: all 4584 entries (the two without a period were dropped) and a row-count check.
+LOADER_VERSIONS: dict[str, int] = {"tess_eb": 3}
 
 
 def loader_version(catalogue: str) -> int:
@@ -103,8 +104,11 @@ def _i(value: str | None) -> int | None:
 
 
 def _tess_eb(r: dict[str, str]) -> tuple | None:
+    """One J/ApJS/258/16 row. Every entry is an eclipsing binary, so all 4584 are kept: the
+    two without a period (TIC 233866651, 430000969) as period-unknown, which cone checks
+    list but never count as a period match. A non-positive period is junk, not an EB."""
     period, bjd0 = _f(r.get("Per")), _f(r.get("BJD0"))
-    if not period or period <= 0:
+    if period is not None and period <= 0:
         return None
     tic = r["TIC"].strip().lstrip("0") or "0"  # ASU zero-pads this column ("0185259483")
     bjd = bjd0 + 2457000.0 if bjd0 is not None else None  # published as BJD - 2457000
@@ -284,7 +288,14 @@ SPECS: dict[str, tuple[str, tuple[str, ...], str, bool, tuple[Pass, ...]]] = {
         ("TIC", "RAJ2000", "DEJ2000", "Tmag", "BJD0", "Per"),
         "DEJ2000",
         False,
-        (Pass({}, _tess_eb, "every entry with Per > 0"),),
+        (
+            Pass(
+                {},
+                _tess_eb,
+                "every entry (4582 with a period, 2 without)",
+                expected_rows=4584,
+            ),
+        ),
     ),
     "gaia_dr3_eb": (
         "I/358/veb",

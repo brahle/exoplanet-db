@@ -1,0 +1,47 @@
+#
+#   VizieR Astronomical Server vizier.cfa.harvard.edu
+#    Date: 2026-12-09T16:25:38 [V7.6.1]
+#   In case of problem, please report to:	cds-question@unistra.fr
+#
+#
+#Coosys	J2000:	eq_FK5 J2000
+#INFO	service_protocol=ASU	  IVOID of the protocol through which the data was retrieved
+#INFO	request_date=2026-12-09T16:25:38	  Query execution date
+#INFO	request=https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=J/ApJS/258/16/tess-ebs&-out=TIC,RAJ2000,DEJ2000,Tmag,BJD0,Per&-out.max=unlimited	  Full request URL
+#INFO	contact=cds-question@unistra.fr	  Email or URL to contact publisher
+#INFO	server_software=VizieR/7.6.1	  Software version
+#INFO	publisher=CDS	  Data centre that produced the VOTable
+
+#RESOURCE=yCat_22580016
+#Name: J/ApJS/258/16
+#Title: TESS Eclipsing Binary stars. I. Sectors 1-26 (Prsa+, 2022)
+#INFO	ivoid=ivo://cds.vizier/j/apjs/258/16	    IVOID of underlying data collection
+#INFO	data_ivoid=ivo://cds.vizier/j/apjs/258/16	    IVOID of underlying data collection
+#INFO	creator=Prsa A.	    First author or institution
+#INFO	cites=bibcode:2022ApJS..258...16P	    Article or Data origin sources
+#INFO	journal=ApJS	    Journal name
+#INFO	original_date=2022	    Year of the article publication
+#INFO	reference_url=https://cdsarc.cds.unistra.fr/viz-bin/cat/J/ApJS/258/16	    Dataset landing page
+#INFO	citation=doi:10.26093/cds/vizier.22580016	    Dataset identifier that can be used for citation
+#INFO	publication_date=2022-12-16	    Date of first publication in the data centre
+#INFO	rights_uri=https://cds.unistra.fr/vizier-org/licences_vizier.html	    Licence URI
+#Table	J_ApJS_258_16_tess-ebs:
+#Name: J/ApJS/258/16/tess-ebs
+#Title: The Eclipsing Binary stars (TESS-EBs) catalog
+#Column	TIC	(A10)	[91961/2046417955] TESS input catalog (TIC) identification number (tess_id)	[ucd=meta.id;meta.main]
+#Column	RAJ2000	(F14.10)	Right ascension (J2000) (ra)	[ucd=pos.eq.ra;meta.main]
+#Column	DEJ2000	(F14.10)	[-87.67/87.56] Declination (J2000) (dec)	[ucd=pos.eq.dec;meta.main]
+#Column	Tmag	(F6.3)	[2.28/17.66] TESS magnitude from TIC	[ucd=phot.mag;em.opt]
+#Column	BJD0	(F11.6)	[1322/2142]? Barycentric Julian Date of the first primary eclipse; BJD0-2457000	[ucd=time.epoch]
+#Column	Per	(F11.7)	[0.048/314.7]? Binary star orbital period (period)	[ucd=meta.id]
+TIC	RAJ2000	DEJ2000	Tmag	BJD0	Per
+ 	deg	deg	mag	d	d
+----------	--------------	--------------	------	-----------	-----------
+0310556491	185.2879958120	-65.8357915207	 8.041	1597.677797	  1.5553632
+0343757299	273.2186393704	-74.2866122933	 8.087	1630.704162	  5.8192347
+0360571125	263.8713527584	-55.7630726584	 8.645	1626.208204	  2.4624055
+0233866651	304.2554236328	+57.7977897680	10.003	1713.945674	
+0158329676	163.0890653078	-36.3029753382	 9.534	1548.706122	  3.0672444
+0102691227	155.5723038527	-43.2148678681	 8.506	1546.367872	  2.4197641
+0430000969	323.6435032853	+59.3944197914	12.714	           	
+
