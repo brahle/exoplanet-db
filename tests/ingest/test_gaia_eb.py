@@ -285,7 +285,9 @@ async def test_one_catalogue_can_be_reloaded_alone(factory, monkeypatch):
         await s.commit()
         monkeypatch.setattr(ingest, "load_catalogue", fake_load)
         await ingest.refresh_catalogues(s)
-        assert loads == []  # as shipped: nothing is reloaded early
+        # as shipped: only tess_eb (v0.1.44 keeps its two period-less entries) reloads early
+        assert loads == ["tess_eb"]
+        loads.clear()
         monkeypatch.setattr(ingest, "LOADER_VERSIONS", {"gaia_dr3_eb": ingest.LOADER_VERSION + 1})
         await ingest.refresh_catalogues(s)
     assert loads == ["gaia_dr3_eb"]
