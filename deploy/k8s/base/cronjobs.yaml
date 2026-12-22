@@ -41,6 +41,20 @@ spec:
                     secretKeyRef:
                       name: exoplanet-app-db-creds
                       key: DATABASE_URL
+                - name: RAW_ARCHIVE_S3_ENDPOINT
+                  value: http://minio.minio.svc.cluster.local:9000
+                - name: RAW_ARCHIVE_S3_BUCKET
+                  value: exoplanet-db-raw
+                - name: RAW_ARCHIVE_S3_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: exoplanet-db-raw-archive
+                      key: ACCESS_KEY_ID
+                - name: RAW_ARCHIVE_S3_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: exoplanet-db-raw-archive
+                      key: SECRET_ACCESS_KEY
               securityContext:
                 allowPrivilegeEscalation: false
                 capabilities:
