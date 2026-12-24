@@ -1,4 +1,4 @@
-# harbor.brahle.com/brahle/exoplanet-db — Exoplanet Database API & MCP server
+# harbor.brahle.com/exoplanet-db/exoplanet-db — Exoplanet Database API & MCP server
 # Python 3.15 on Debian trixie: OpenSSL 3.5, whose TLS client offers X25519MLKEM768.
 # Pinned by index digest pushed 2026-11-27 (older than the 48-hour rule).
 FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS build

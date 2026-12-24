@@ -13,7 +13,7 @@ resources:
   - prometheus-rules.yaml
 
 images:
-  - name: harbor.brahle.com/library/exoplanet-db
+  - name: harbor.brahle.com/exoplanet-db/exoplanet-db
     newTag: v0.1.45
     digest: sha256:7fa97b9d202c2aa2c6f73a2f02f9ff3febd18b6e67366916d3a92c5a521cbda7
 
